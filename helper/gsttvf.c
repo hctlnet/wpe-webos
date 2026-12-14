@@ -1179,4 +1179,4 @@ static gboolean plugin_init(GstPlugin *p) {
 
 #define PACKAGE "tvf"
 GST_PLUGIN_DEFINE(GST_VERSION_MAJOR, GST_VERSION_MINOR, tvf, "TVF sinks (encoded streams to the TV's decoder)",
-                  plugin_init, "0.1", "LGPL", "tvf", "https://github.com/L-S-D/wpe-webos")
+                  plugin_init, "0.1", "LGPL", "tvf", "https://github.com/hctlnet/wpe-webos")

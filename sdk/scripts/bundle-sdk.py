@@ -281,7 +281,7 @@ for root, _, files in os.walk(out):
             unknown.append(rel)
 notice = ["tvf-web bundle: licences of its parts",
           "",
-          "Built by wpe-webos (https://github.com/L-S-D/wpe-webos, GPL-3.0-or-later). Everything",
+          "Built by wpe-webos (https://github.com/hctlnet/wpe-webos, GPL-3.0-or-later). Everything",
           "built from source is pinned in its sdk/sources.lock (URL and sha256), WPE WebKit is",
           "patched with sdk/patches/webkit/, the build scripts are in sdk/scripts/. Libraries from",
           "the webOS SDK are its builds of the upstream versions listed. Whoever passes this bundle",

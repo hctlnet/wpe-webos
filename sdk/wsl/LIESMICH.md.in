@@ -1,7 +1,7 @@
 # TVF: WebKit-Bau mit Medien auf diesem Rechner (WSL2)
 
 Gebaut wird WPE WebKit 2.54.2 für TVF (webOS-TV-App `com.lsd.tvf`, Repo
-`L-S-D/wpe-webos`), und zwar mit Medien: Video, MSE, EME und GStreamer. Die
+`hctlnet/wpe-webos`), und zwar mit Medien: Video, MSE, EME und GStreamer. Die
 Videodaten landen in den TVF-Sinks (`helper/gsttvf.c`) und gehen von dort zum
 Hardware-Decoder des Fernsehers. Gebaut wird mit dem webOS-SDK im
 Docker-Container `tvf-web-sdkbuild`. Dieser Rechner baut nur, weil er schneller
