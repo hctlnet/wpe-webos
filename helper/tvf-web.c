@@ -884,15 +884,170 @@ static void on_eval_done(GObject *o, GAsyncResult *r, gpointer user) {
     g_clear_error(&err);
 }
 
+/* The page that TVF asked for last, and the state of its load. TVF numbers its
+ * loads, and every report carries the number, so that a late one about the
+ * previous page is not mistaken for one about the new page. */
+static struct {
+    int id;              /* TVF's number, 0 = none */
+    char *url;
+    int waiting;         /* the page process has not begun to load it */
+    int again;           /* loaded a second time after its process was ended */
+    int refused;         /* the coming "load interrupted" is our own doing (on_decide_policy) */
+    int failed;          /* there is no page to report as loaded */
+    GCancellable *fetch; /* we are fetching the page ourselves */
+    int own;             /* ... have fetched it: 1 = handed to WebKit, 2 = being loaded */
+    int status;          /* ... with this HTTP status and size */
+    size_t size;
+} g_load;
+
+static void send_or_print(cJSON *j) {
+    if (g_ctl >= 0) {
+        send_json(j, -1);
+        return;
+    }
+    char *s = cJSON_PrintUnformatted(j);
+    printf("%s\n", s);
+    free(s);
+    cJSON_Delete(j);
+}
+
+static cJSON *load_ev(const char *name, int id, const char *url) {
+    cJSON *j = ev(name);
+    if (id) cJSON_AddNumberToObject(j, "load", id);
+    cJSON_AddStringToObject(j, "url", url ? url : "");
+    return j;
+}
+
+static void load_failed(const char *url, const char *error) {
+    g_load.failed = 1;
+    cJSON *j = load_ev("loadFailed", g_load.id, url);
+    cJSON_AddStringToObject(j, "error", error ? error : "");
+    send_or_print(j);
+}
+
+static void cancel_fetch(void) {
+    if (g_load.fetch) g_cancellable_cancel(g_load.fetch);
+    g_clear_object(&g_load.fetch);
+}
+
+/* A page whose script never returns blocks its process: keys no longer have any
+ * effect, and neither does a later load, because WebKit hands it to that process
+ * first. So the process is ended after a while. TVF then gets "crashed", unless
+ * it is waiting for another page by then, which is simply loaded again. */
+#define HUNG_MS 10000       /* after WebKit has noticed that the page does not respond (3 s) */
+#define LOAD_START_MS 4000  /* until the next page has to begin loading */
+
+static guint g_hung_src;
+static int g_hung;    /* its process is being ended by us */
+static int g_process; /* there is a page process, and it has already shown a page */
+
+static void unwatch(void) {
+    if (g_hung_src) g_source_remove(g_hung_src);
+    g_hung_src = 0;
+}
+
+static gboolean on_hung(gpointer user) {
+    (void) user;
+    g_hung_src = 0;
+    g_hung = 1;
+    fprintf(stderr, "[tvf-web] the page no longer responds, ending its process\n");
+    webkit_web_view_terminate_web_process(g_view);
+    return G_SOURCE_REMOVE;
+}
+
+static void watch(guint ms) {
+    unwatch();
+    g_hung_src = g_timeout_add(ms, on_hung, NULL);
+}
+
+static void on_responsive(GObject *o, GParamSpec *p, gpointer user) {
+    (void) o;
+    (void) p;
+    (void) user;
+    if (g_load.waiting) return; /* already being watched */
+    if (webkit_web_view_get_is_web_process_responsive(g_view)) unwatch();
+    else watch(HUNG_MS);
+}
+
+static void load_url(void) {
+    g_load.waiting = 1;
+    g_load.refused = g_load.failed = g_load.own = 0;
+    /* a new process takes its time on the TV, one that is already there does not */
+    if (g_process) watch(LOAD_START_MS);
+    else unwatch();
+    webkit_web_view_load_uri(g_view, g_load.url);
+}
+
+static void start_load(const char *url, int id) {
+    cancel_fetch();
+    g_free(g_load.url);
+    g_load.url = g_strdup(url);
+    g_load.id = id;
+    g_load.again = 0;
+    load_url();
+}
+
+static gboolean load_again(gpointer user) {
+    if (GPOINTER_TO_INT(user) == g_load.id && g_load.waiting) load_url();
+    return G_SOURCE_REMOVE;
+}
+
+static void send_loaded(int id, const char *url, int status, gint64 size) {
+    cJSON *j = load_ev("loaded", id, url);
+    if (status) cJSON_AddNumberToObject(j, "status", status);
+    if (size >= 0) cJSON_AddNumberToObject(j, "size", (double) size);
+    send_json(j, -1);
+}
+
+static void on_error_page(GObject *o, GAsyncResult *r, gpointer user) {
+    WebKitWebResource *res = WEBKIT_WEB_RESOURCE(o);
+    WebKitURIResponse *resp = webkit_web_resource_get_response(res);
+    gsize n = 0;
+    GError *err = NULL;
+    guchar *d = webkit_web_resource_get_data_finish(res, r, &n, &err);
+    if (d && n == 1 && !d[0]) n = 0; /* WebKit's way of saying "nothing" */
+    send_loaded(GPOINTER_TO_INT(user), webkit_web_resource_get_uri(res),
+                resp ? (int) webkit_uri_response_get_status_code(resp) : 0, err ? -1 : (gint64) n);
+    g_free(d);
+    g_clear_error(&err);
+}
+
+/* For WebKit, an HTTP error is a page like any other. It may have some content or
+ * be empty, like the answer of TVF's relay for a server that cannot be reached */
+static void report_loaded(WebKitWebView *v) {
+    if (g_load.own) {
+        send_loaded(g_load.id, webkit_web_view_get_uri(v), g_load.status, g_load.status >= 400 ? (gint64) g_load.size : -1);
+        return;
+    }
+    WebKitWebResource *res = webkit_web_view_get_main_resource(v);
+    WebKitURIResponse *resp = res ? webkit_web_resource_get_response(res) : NULL;
+    int status = resp ? (int) webkit_uri_response_get_status_code(resp) : 0;
+    if (status >= 400) webkit_web_resource_get_data(res, NULL, on_error_page, GINT_TO_POINTER(g_load.id));
+    else send_loaded(g_load.id, webkit_web_view_get_uri(v), status, -1);
+}
+
 static void on_load_changed(WebKitWebView *v, WebKitLoadEvent e, gpointer user) {
     (void) user;
+    if (e == WEBKIT_LOAD_STARTED) {
+        /* either the page that TVF wants, or the old one goes somewhere else by
+         * itself: what is still being fetched must no longer replace it */
+        cancel_fetch();
+        unwatch();
+        g_load.waiting = g_load.refused = g_load.failed = 0;
+        g_load.own = g_load.own == 1 ? 2 : 0;
+        return;
+    }
+    if (e == WEBKIT_LOAD_COMMITTED) {
+        g_process = 1;
+        unwatch();
+        return;
+    }
     if (e != WEBKIT_LOAD_FINISHED) return;
     t_loaded = now_ms() - g_t0;
     if (g_debug) fprintf(stderr, "[tvf-web] geladen nach %.0f ms: %s\n", t_loaded, webkit_web_view_get_uri(v));
     if (g_ctl >= 0) {
-        cJSON *j = ev("loaded");
-        cJSON_AddStringToObject(j, "url", webkit_web_view_get_uri(v));
-        send_json(j, -1);
+        /* WebKit also "finishes" what has failed */
+        if (!g_load.waiting && !g_load.failed && !g_load.fetch) report_loaded(v);
     } else {
         if (t_js) webkit_web_view_evaluate_javascript(v, t_js, -1, NULL, NULL, NULL, on_eval_done, NULL);
         if (t_keys) g_timeout_add(t_settle / 2, test_keys, (gpointer) t_keys);
@@ -903,21 +1058,27 @@ static void on_load_changed(WebKitWebView *v, WebKitLoadEvent e, gpointer user) 
     }
 }
 
+/* TRUE = WebKit does not show an error page of its own: TVF tells the user */
 static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, char *uri, GError *err, gpointer user) {
     (void) v;
-    (void) e;
     (void) user;
-    cJSON *j = ev("loadFailed");
-    cJSON_AddStringToObject(j, "url", uri);
-    cJSON_AddStringToObject(j, "error", err ? err->message : "");
-    if (g_ctl >= 0) send_json(j, -1);
-    else {
-        char *s = cJSON_PrintUnformatted(j);
-        printf("%s\n", s);
-        free(s);
-        cJSON_Delete(j);
+    if (g_debug) fprintf(stderr, "[tvf-web] load of %s ended: %s\n", uri, err ? err->message : "?");
+    if (e != WEBKIT_LOAD_STARTED) return TRUE; /* broken off, but there is a page (or the user has left it) */
+    if (g_load.waiting && strcmp(uri, g_load.url)) return TRUE; /* the previous page */
+    if (g_load.refused &&
+        g_error_matches(err, WEBKIT_POLICY_ERROR, WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE)) {
+        g_load.refused = 0;
+        return TRUE;
     }
-    return FALSE;
+    g_load.failed = 1;
+    /* another load has taken its place, or WebKit's media player loads the address itself */
+    if (g_error_matches(err, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED) ||
+        g_error_matches(err, WEBKIT_MEDIA_ERROR, WEBKIT_MEDIA_ERROR_WILL_HANDLE_LOAD))
+        return TRUE;
+    g_load.waiting = 0;
+    unwatch();
+    load_failed(uri, err ? err->message : NULL);
+    return TRUE;
 }
 
 static gboolean on_tls_error(WebKitWebView *v, char *uri, GTlsCertificate *cert, GTlsCertificateFlags flags,
@@ -925,17 +1086,21 @@ static gboolean on_tls_error(WebKitWebView *v, char *uri, GTlsCertificate *cert,
     (void) v;
     (void) cert;
     (void) user;
-    cJSON *j = ev("tlsError");
-    cJSON_AddStringToObject(j, "url", uri);
+    g_load.failed = 1;
+    cJSON *j = load_ev("tlsError", g_load.id, uri);
     cJSON_AddNumberToObject(j, "flags", flags);
-    if (g_ctl >= 0) send_json(j, -1);
-    else {
-        char *s = cJSON_PrintUnformatted(j);
-        printf("%s\n", s);
-        free(s);
-        cJSON_Delete(j);
-    }
-    return FALSE; /* keep WebKit's error page - nothing is accepted */
+    send_or_print(j);
+    return TRUE; /* the certificate is not accepted, and WebKit shows no error page */
+}
+
+/* A page can ask before it is left ("beforeunload"). There is nobody to answer,
+ * and without an answer WebKit would stay on the page although the user has left */
+static gboolean on_script_dialog(WebKitWebView *v, WebKitScriptDialog *d, gpointer user) {
+    (void) v;
+    (void) user;
+    if (webkit_script_dialog_get_dialog_type(d) != WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM) return FALSE;
+    webkit_script_dialog_confirm_set_confirmed(d, TRUE);
+    return TRUE;
 }
 
 /* EME: WebKit asks the application before it gives a page a key system
@@ -957,18 +1122,23 @@ static gboolean on_permission_request(WebKitWebView *v, WebKitPermissionRequest 
 static void on_terminated(WebKitWebView *v, WebKitWebProcessTerminationReason r, gpointer user) {
     (void) v;
     (void) user;
-    cJSON *j = ev("crashed");
-    cJSON_AddStringToObject(j, "reason", r == WEBKIT_WEB_PROCESS_CRASHED                ? "crashed"
+    int hung = g_hung;
+    g_hung = g_process = 0;
+    unwatch();
+    cancel_fetch();
+    if (hung && g_load.waiting && !g_load.again) {
+        g_load.again = 1;
+        g_idle_add(load_again, GINT_TO_POINTER(g_load.id));
+        return;
+    }
+    g_load.failed = 1;
+    cJSON *j = load_ev("crashed", g_load.id, webkit_web_view_get_uri(g_view));
+    cJSON_AddStringToObject(j, "reason", hung                                             ? "hung"
+                                         : r == WEBKIT_WEB_PROCESS_CRASHED                ? "crashed"
                                          : r == WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT ? "memory"
                                                                                           : "terminated");
-    if (g_ctl >= 0) send_json(j, -1);
-    else {
-        char *s = cJSON_PrintUnformatted(j);
-        printf("%s\n", s);
-        free(s);
-        cJSON_Delete(j);
-        if (!t_done_src) t_done_src = g_timeout_add(10, test_finish, NULL);
-    }
+    send_or_print(j);
+    if (g_ctl < 0 && !t_done_src) t_done_src = g_timeout_add(10, test_finish, NULL);
 }
 
 /* HbbTV documents come as application/vnd.hbbtv.xhtml+xml (or CE-HTML),
@@ -981,28 +1151,65 @@ static int hbbtv_mime(const char *m) {
     return m && (strstr(m, "vnd.hbbtv") || strstr(m, "ce-html") || strstr(m, "vnd.oipf"));
 }
 
-static void on_refetched(GObject *src, GAsyncResult *res, gpointer user) {
-    char *uri = user;
-    GError *err = NULL;
-    GBytes *body = soup_session_send_and_read_finish(SOUP_SESSION(src), res, &err);
-    if (body) {
-        if (g_debug) fprintf(stderr, "[tvf-web] HbbTV-Seite als text/html: %s (%zu Bytes)\n", uri, g_bytes_get_size(body));
-        webkit_web_view_load_bytes(g_view, body, "text/html", NULL, uri);
-        g_bytes_unref(body);
-    } else {
-        cJSON *j = ev("loadFailed");
-        cJSON_AddStringToObject(j, "url", uri);
-        cJSON_AddStringToObject(j, "error", err ? err->message : "refetch");
-        if (g_ctl >= 0) send_json(j, -1);
+#define PAGE_MAX (8u << 20)
+
+typedef struct {
+    char *uri;
+    SoupMessage *msg;
+    GCancellable *cancel;
+    GByteArray *body;
+} fetch;
+
+static void fetch_done(fetch *f, const GError *err) {
+    /* otherwise TVF or the old page wants another page by now */
+    if (f->cancel == g_load.fetch) {
+        g_clear_object(&g_load.fetch);
+        if (err) load_failed(f->uri, err->message);
         else {
-            char *t = cJSON_PrintUnformatted(j);
-            printf("%s\n", t);
-            free(t);
-            cJSON_Delete(j);
+            if (g_debug) fprintf(stderr, "[tvf-web] HbbTV page as text/html: %s (%u bytes)\n", f->uri, f->body->len);
+            g_load.own = 1;
+            g_load.status = (int) soup_message_get_status(f->msg);
+            g_load.size = f->body->len;
+            GBytes *b = g_byte_array_free_to_bytes(g_steal_pointer(&f->body));
+            GHashTable *par = NULL; /* "charset" of the header; WebKit cannot see it any more */
+            soup_message_headers_get_content_type(soup_message_get_response_headers(f->msg), &par);
+            webkit_web_view_load_bytes(g_view, b, "text/html", par ? g_hash_table_lookup(par, "charset") : NULL, f->uri);
+            if (par) g_hash_table_unref(par);
+            g_bytes_unref(b);
         }
     }
+    if (f->body) g_byte_array_unref(f->body);
+    g_object_unref(f->cancel);
+    g_object_unref(f->msg);
+    g_free(f->uri);
+    g_free(f);
+}
+
+static void on_fetch_read(GObject *src, GAsyncResult *res, gpointer user) {
+    fetch *f = user;
+    GInputStream *in = G_INPUT_STREAM(src);
+    GError *err = NULL;
+    GBytes *b = g_input_stream_read_bytes_finish(in, res, &err);
+    gsize n = b ? g_bytes_get_size(b) : 0;
+    if (n) g_byte_array_append(f->body, g_bytes_get_data(b, NULL), (guint) n);
+    if (b) g_bytes_unref(b);
+    if (f->body->len > PAGE_MAX)
+        g_set_error(&err, G_IO_ERROR, G_IO_ERROR_MESSAGE_TOO_LARGE, "the page is larger than %u MB", PAGE_MAX >> 20);
+    if (n && !err) g_input_stream_read_bytes_async(in, 65536, G_PRIORITY_DEFAULT, f->cancel, on_fetch_read, f);
+    else fetch_done(f, err);
     g_clear_error(&err);
-    g_free(uri);
+}
+
+static void on_fetch_open(GObject *src, GAsyncResult *res, gpointer user) {
+    fetch *f = user;
+    GError *err = NULL;
+    GInputStream *in = soup_session_send_finish(SOUP_SESSION(src), res, &err);
+    if (in) {
+        g_input_stream_read_bytes_async(in, 65536, G_PRIORITY_DEFAULT, f->cancel, on_fetch_read, f);
+        g_object_unref(in); /* the read holds it */
+    } else
+        fetch_done(f, err);
+    g_clear_error(&err);
 }
 
 static gboolean on_decide_policy(WebKitWebView *v, WebKitPolicyDecision *d, WebKitPolicyDecisionType type,
@@ -1016,15 +1223,22 @@ static gboolean on_decide_policy(WebKitWebView *v, WebKitPolicyDecision *d, WebK
     const char *mime = webkit_uri_response_get_mime_type(resp);
     if (!hbbtv_mime(mime)) return FALSE;
     const char *uri = webkit_uri_response_get_uri(resp);
-    webkit_policy_decision_ignore(d);
     SoupMessage *m = soup_message_new("GET", uri);
-    if (!m) return TRUE;
+    if (!m) return FALSE;
+    webkit_policy_decision_ignore(d);
+    g_load.refused = 1;
     SoupMessageHeaders *h = soup_message_get_request_headers(m);
     const char *ua = webkit_settings_get_user_agent(webkit_web_view_get_settings(v));
     if (ua) soup_message_headers_replace(h, "User-Agent", ua);
     soup_message_headers_replace(h, "Accept", "application/vnd.hbbtv.xhtml+xml,application/xhtml+xml,text/html,*/*");
-    soup_session_send_and_read_async(g_soup, m, G_PRIORITY_DEFAULT, NULL, on_refetched, g_strdup(uri));
-    g_object_unref(m);
+    cancel_fetch();
+    g_load.fetch = g_cancellable_new();
+    fetch *f = g_new0(fetch, 1);
+    f->uri = g_strdup(uri);
+    f->msg = m;
+    f->cancel = g_object_ref(g_load.fetch);
+    f->body = g_byte_array_new();
+    soup_session_send_async(g_soup, m, G_PRIORITY_DEFAULT, f->cancel, on_fetch_open, f);
     return TRUE;
 }
 
@@ -1162,7 +1376,9 @@ static int create_view(const char *data_dir, const char *ua, int media) {
     g_signal_connect(g_view, "decide-policy", G_CALLBACK(on_decide_policy), NULL);
     g_signal_connect(g_view, "load-failed", G_CALLBACK(on_load_failed), NULL);
     g_signal_connect(g_view, "load-failed-with-tls-errors", G_CALLBACK(on_tls_error), NULL);
+    g_signal_connect(g_view, "script-dialog", G_CALLBACK(on_script_dialog), NULL);
     g_signal_connect(g_view, "web-process-terminated", G_CALLBACK(on_terminated), NULL);
+    g_signal_connect(g_view, "notify::is-web-process-responsive", G_CALLBACK(on_responsive), NULL);
     g_signal_connect(g_view, "permission-request", G_CALLBACK(on_permission_request), NULL);
     return 0;
 }
@@ -1184,8 +1400,9 @@ static void handle_cmd(cJSON *j) {
         const char *ua = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(j, "userAgent"));
         const cJSON *px = cJSON_GetObjectItemCaseSensitive(j, "proxy");
         if (ua) webkit_settings_set_user_agent(webkit_web_view_get_settings(g_view), ua);
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(j, "id");
         if (px) set_proxy(cJSON_GetStringValue(px));
-        if (url) webkit_web_view_load_uri(g_view, url);
+        if (url) start_load(url, cJSON_IsNumber(id) ? (int) id->valuedouble : 0);
     } else if (!strcmp(cmd, "key")) {
         const cJSON *c = cJSON_GetObjectItemCaseSensitive(j, "code");
         if (cJSON_IsNumber(c)) send_key((int) c->valuedouble, !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "down")));
@@ -1361,7 +1578,7 @@ int main(int argc, char **argv) {
         send_buffers("ready");
         g_unix_fd_add(g_ctl, G_IO_IN | G_IO_HUP | G_IO_ERR, on_ctl, NULL);
     } else {
-        webkit_web_view_load_uri(g_view, t_url);
+        start_load(t_url, 0);
         t_done_src = g_timeout_add(t_timeout, test_finish, NULL);
     }
     g_main_loop_run(g_loop);
