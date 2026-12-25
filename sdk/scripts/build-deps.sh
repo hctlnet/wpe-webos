@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Cross-builds WebKit's missing dependencies into the writable sysroot copy
 # (/work/sysroot, prefix /usr). Runs inside the build container
-# (scripts/run.sh scripts/build-deps.sh [package ...]). A package that was
-# built is skipped (build/<pkg>.done); logs in logs/<pkg>.log.
+# (scripts/run.sh sh scripts/build-deps.sh [package ...]). build/<pkg>.done says
+# what a package was built from: its line in sources.lock and a checksum of our
+# patches and the build commands. Only what has changed since then is built
+# again; logs in logs/<pkg>.log.
 set -e
 SDK=/opt/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot
 T=arm-webos-linux-gnueabi
@@ -31,13 +33,14 @@ unpack() { # name -> sets S (source dir)
     v=$(ver "$1")
     f=$(ls /work/src/"$1-$v".tar.* | head -1)
     S=/work/build/src/$1-$v
-    if [ ! -d "$S" ]; then
-        mkdir -p /work/build/src/tmp-$1 && tar -xf "$f" -C /work/build/src/tmp-$1
-        mv /work/build/src/tmp-$1/* "$S" && rmdir /work/build/src/tmp-$1
-        for p in /work/patches/deps/$1-*.patch; do
-            if [ -f "$p" ]; then patch -d "$S" -p1 < "$p"; fi
-        done
-    fi
+    # always unpack again: the tree can be from an interrupted run or have older patches
+    rm -rf "$S" /work/build/src/tmp-$1
+    mkdir -p /work/build/src/tmp-$1
+    tar -xf "$f" -C /work/build/src/tmp-$1
+    mv /work/build/src/tmp-$1/* "$S" && rmdir /work/build/src/tmp-$1
+    for p in /work/patches/deps/$1-*.patch; do
+        if [ -f "$p" ]; then patch -d "$S" -p1 < "$p"; fi
+    done
 }
 
 meson_pkg() { # name options...
@@ -77,21 +80,41 @@ auto_pkg() { # name host options...
     cd /work
 }
 
+# what the package $1 is built from (content of its .done file)
+stamp() {
+    p=$(echo "$1" | tr _ -) # sources.lock has the upstream names
+    awk -v n="$p" '$1 == n { print; ok = 1 } END { exit !ok }' /work/sources.lock || {
+        echo "$p is missing in sources.lock" >&2; exit 1; }
+    {
+        for f in /work/patches/deps/$p-*.patch; do if [ -f "$f" ]; then cat "$f"; fi; done
+        cat /work/cross/toolchain.cmake /work/cross/meson-cross.ini
+        # this script without comments: up to here, then the function of the package
+        sed '/^# what the package/,$d' /work/scripts/build-deps.sh
+        awk -v n="build_$1()" 'index($0, n) == 1 { on = 1 } on { print } on && /}$/ && (/^}/ || index($0, n) == 1) { exit }' \
+            /work/scripts/build-deps.sh
+        case "$1" in gst*) sed -n '/^GST_COMMON=/,/^}/p' /work/scripts/build-deps.sh ;; esac
+    } | sed 's/^ *#.*//; s/ # .*//; /^ *$/d' | sha256sum | sed 's/ .*//; s/^/recipe /'
+}
+
 build() {
     n=$1
-    [ -f /work/build/$n.done ] && { echo "== $n schon gebaut"; return; }
-    echo "== $n ($(ver "$n"))"
+    want=$(stamp "$n")
+    if [ -f /work/build/$n.done ]; then
+        [ "$(cat /work/build/$n.done)" = "$want" ] && { echo "== $n is up to date"; return; }
+        rm /work/build/$n.done
+    fi
+    echo "== $n ($(ver "$(echo "$n" | tr _ -)"))"
     t0=$(date +%s)
     set +e
     sh /work/scripts/build-deps.sh --one "$n" > /work/logs/$n.log 2>&1
     rc=$?
     set -e
     if [ $rc -ne 0 ]; then
-        echo "FEHLER bei $n, siehe logs/$n.log"; tail -25 /work/logs/$n.log; exit 1
+        echo "ERROR building $n, see logs/$n.log"; tail -25 /work/logs/$n.log; exit 1
     fi
-    find $SYSROOT/usr/lib -maxdepth 1 -name '*.la' -newer /work/sources.lock -delete
-    touch /work/build/$n.done
-    echo "   fertig in $(( $(date +%s) - t0 )) s"
+    find $SYSROOT/usr/lib -maxdepth 1 -name '*.la' -delete
+    echo "$want" > /work/build/$n.done
+    echo "   done in $(( $(date +%s) - t0 )) s"
 }
 
 build_brotli() { cmake_pkg brotli -DBROTLI_DISABLE_TESTS=ON; }
@@ -179,4 +202,4 @@ fi
 [ $# -gt 0 ] || set -- brotli nghttp2 libpsl libsoup glib_networking harfbuzz libwebp woff2 libepoxy \
     libgpg_error libgcrypt libtasn1
 for p in "$@"; do build "$p"; done
-echo "Abhaengigkeiten fertig"
+echo "all dependencies are up to date"

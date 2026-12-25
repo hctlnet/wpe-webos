@@ -8,6 +8,11 @@ SRC=@SRC@
 DEST=${TVF_BUILD_DIR:-$HOME/tvf-build}
 [ -d "$DEST/wpe-webos/sdk" ] || { echo "FEHLER: $DEST ist nicht eingerichtet (erst setup-wsl.sh)"; exit 1; }
 echo "== Arbeitsbaum aktualisieren"
-curl -fS --progress-bar "$SRC/wpe-webos-update.tar.gz" | tar -xz -C "$DEST"
+curl -fS --progress-bar -o "$DEST/update.tar.gz" "$SRC/wpe-webos-update.tar.gz"
+gzip -t "$DEST/update.tar.gz"
+# what is no longer in the repo must not stay: a removed patch would still be applied
+for d in helper sdk/patches sdk/scripts sdk/cross sdk/compat; do rm -rf "$DEST/wpe-webos/$d"; done
+tar -xzf "$DEST/update.tar.gz" -C "$DEST"
+rm "$DEST/update.tar.gz"
 [ "${1:-}" = --no-build ] && exit 0
 exec sh "$DEST/wsl-build.sh"

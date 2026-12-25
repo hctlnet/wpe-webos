@@ -11,4 +11,4 @@ mkdir -p $O
 # shellcheck disable=SC2046
 $SDK/bin/arm-webos-linux-gnueabi-gcc --sysroot=$SYSROOT -shared -fPIC -O2 -Wall -Wextra -Wno-unused-parameter \
     -o $O/libgsttvf.so /work/helper-src/gsttvf.c $(pkg-config --cflags --libs gstreamer-1.0 gstreamer-base-1.0 gstreamer-audio-1.0)
-echo "gebaut: $O/libgsttvf.so"
+echo "built: $O/libgsttvf.so"

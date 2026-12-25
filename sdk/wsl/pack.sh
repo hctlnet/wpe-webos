@@ -44,15 +44,26 @@ else
     A=wpe-webos-update.tar
 fi
 rm -f "$O/serve/wpe-webos-update.tar.gz"
+# an archive gets its name only when it is complete: an interrupted run would
+# otherwise leave half of the SDK behind for the next one
+save() { mv "$O/$1.part" "$O/serve/$1"; }
 nice -n 19 tar -cf "$O/$A" --transform 's|^|wpe-webos/|S' -T "$O/files.txt"
 tar -rf "$O/$A" -C "$O/top" wsl-build.sh LIESMICH.md
 nice -n 19 $Z -f "$O/$A" && mv "$O/$A.gz" "$O/serve/"
 if [ "$MODE" = full ]; then
     # SDK and build image change rarely: reused when already packed
-    [ -f "$O/serve/webos-sdk.tar.gz" ] ||
-        nice -n 19 tar -c -C "$(dirname "$SDK")" "$(basename "$SDK")" | nice -n 19 $Z > "$O/serve/webos-sdk.tar.gz"
-    [ -f "$O/serve/image-sdkbuild.tar.gz" ] ||
-        docker save tvf-web-sdkbuild:latest | nice -n 19 $Z > "$O/serve/image-sdkbuild.tar.gz"
+    if [ ! -f "$O/serve/webos-sdk.tar.gz" ]; then
+        nice -n 19 tar -cf "$O/webos-sdk.tar" -C "$(dirname "$SDK")" "$(basename "$SDK")"
+        nice -n 19 $Z -c "$O/webos-sdk.tar" > "$O/webos-sdk.tar.gz.part"
+        rm "$O/webos-sdk.tar"
+        save webos-sdk.tar.gz
+    fi
+    if [ ! -f "$O/serve/image-sdkbuild.tar.gz" ]; then
+        docker save -o "$O/image-sdkbuild.tar" tvf-web-sdkbuild:latest
+        nice -n 19 $Z -c "$O/image-sdkbuild.tar" > "$O/image-sdkbuild.tar.gz.part"
+        rm "$O/image-sdkbuild.tar"
+        save image-sdkbuild.tar.gz
+    fi
     CMD=setup-wsl.sh
 else
     CMD=update-wsl.sh

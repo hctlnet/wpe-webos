@@ -12,7 +12,7 @@ S=/work/build/src/wpewebkit-$V
 # MEDIA=1: second configuration with media (video, MSE, GStreamer, TVF quirk)
 # in its own build and stage directory; the configuration without media stays
 if [ "${MEDIA:-0}" = 1 ]; then
-    B=/work/build/webkit-media
+    B=/work/build/webkit-media-$V
     STAGE=/work/stage-media
     # EME through WebKit's Thunder CDM against TVF's OpenCDM client
     # (scripts/build-ocdm.sh, helper/tvf-ocdm.c): TVF hosts the TV's CDMs
@@ -20,7 +20,7 @@ if [ "${MEDIA:-0}" = 1 ]; then
     # (the programs linking libWPEWebKit must find its libocdm.so dependency: rpath-link)
     MEDIA_OPTS="-DENABLE_VIDEO=ON -DUSE_GSTREAMER=ON -DENABLE_MEDIA_SOURCE=ON -DENABLE_ENCRYPTED_MEDIA=ON -DUSE_GSTREAMER_GL=OFF -DUSE_GSTREAMER_MPEGTS=OFF -DENABLE_THUNDER=ON -DTHUNDER_INCLUDE_DIR=$OCDM/include/opencdm -DTHUNDER_LIBRARY=$OCDM/lib/libocdm.so -DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,$OCDM/lib"
 else
-    B=/work/build/webkit
+    B=/work/build/webkit-$V
     STAGE=/work/stage
     MEDIA_OPTS=
 fi
@@ -31,6 +31,11 @@ export CC=$SDK/bin/arm-webos-linux-gnueabi-gcc CXX=$SDK/bin/arm-webos-linux-gnue
 # glibc 2.12 / Linux 3.10 headers of the SDK: missing constants (compat/)
 COMPAT="-include /work/compat/glibc-compat.h"
 LFS="-pipe -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64"
+# WebKit's private headers are symbolic links in one directory and include each other by
+# their bare names. By default GCC replaces the path of a header in a system directory with
+# its real path if that is shorter, and then looks for the neighbours in the wrong place -
+# so whether WebKit compiles would depend on the lengths of the directory names.
+LFS="$LFS -fno-canonical-system-headers"
 export PKG_CONFIG_SYSROOT_DIR=$SYSROOT
 export PKG_CONFIG_LIBDIR=$SYSROOT/usr/lib/pkgconfig:$SYSROOT/usr/share/pkgconfig
 
@@ -38,20 +43,23 @@ patch_hash() { cat /work/patches/webkit/*.patch | sha256sum | cut -d' ' -f1; }
 patched_files() { grep -h '^+++ b/' /work/patches/webkit/*.patch | sed 's|^+++ b/||' | sort -u; }
 
 unpack() {
-    if [ -d "$S" ]; then
+    if [ -f "$S/.tvf-patches" ]; then
         sync_patches
         return
     fi
-    mkdir -p /work/build/src
-    tar -xf /work/src/wpewebkit-$V.tar.xz -C /work/build/src
+    # the tree gets its name only when it is complete and patched
+    U=/work/build/src/unpack-$V
+    rm -rf "$S" "$U" && mkdir -p "$U"
+    tar -xf /work/src/wpewebkit-$V.tar.xz -C "$U"
     for p in /work/patches/webkit/*.patch; do
         if [ -f "$p" ]; then
             echo "Patch $(basename "$p")"
-            patch -d "$S" -p1 --no-backup-if-mismatch < "$p"
+            patch -d "$U/wpewebkit-$V" -p1 --no-backup-if-mismatch < "$p"
         fi
     done
-    patch_hash > "$S/.tvf-patches"
-    patched_files > "$S/.tvf-patched-files"
+    patched_files > "$U/wpewebkit-$V/.tvf-patched-files"
+    patch_hash > "$U/wpewebkit-$V/.tvf-patches"
+    mv "$U/wpewebkit-$V" "$S" && rmdir "$U"
 }
 
 # The patches changed since the tree was unpacked: the files they touch (now or before) are
@@ -60,7 +68,7 @@ unpack() {
 sync_patches() {
     h=$(patch_hash)
     [ "$h" = "$(cat "$S/.tvf-patches" 2>/dev/null)" ] && return
-    echo "Patches geaendert - betroffene Dateien abgleichen"
+    echo "the patches have changed, updating the files they touch"
     W=/work/build/src/patchsync
     rm -rf "$W" && mkdir -p "$W"
     { patched_files; cat "$S/.tvf-patched-files" 2>/dev/null; } | sort -u > "$W/files"
@@ -76,15 +84,15 @@ sync_patches() {
             if ! cmp -s "$W/wpewebkit-$V/$f" "$S/$f"; then
                 mkdir -p "$(dirname "$S/$f")"
                 cp "$W/wpewebkit-$V/$f" "$S/$f"
-                echo "  neu: $f"
+                echo "  updated: $f"
             fi
         elif [ -f "$S/$f" ]; then
             rm -f "$S/$f"
-            echo "  entfernt: $f"
+            echo "  removed: $f"
         fi
     done < "$W/files"
-    echo "$h" > "$S/.tvf-patches"
     patched_files > "$S/.tvf-patched-files"
+    echo "$h" > "$S/.tvf-patches"
     rm -rf "$W"
 }
 
@@ -131,26 +139,25 @@ build() {
     unpack
     ocdm
     if [ ! -f "$B/build.ninja" ] || [ "$(opts_hash)" != "$(cat "$B/.tvf-opts" 2>/dev/null)" ]; then
-        echo "Konfiguration neu (Optionen geaendert)"
+        echo "configuring (new tree or other options)"
         configure
     fi
     t0=$(date +%s)
     # KEEP_GOING=1: do not stop at the first failing file (collects all errors)
     ninja -C "$B" -j "$J" ${KEEP_GOING:+-k 0}
-    echo "ninja fertig nach $(( $(date +%s) - t0 )) s"
+    echo "ninja done after $(( $(date +%s) - t0 )) s"
 }
 
 install_stage() {
     rm -rf "$STAGE"
     DESTDIR=$STAGE ninja -C "$B" install
-    # also into the sysroot: tvf-web is built against it (same API either way;
-    # the media build stays out so the sysroot matches the default bundle)
-    [ "${MEDIA:-0}" = 1 ] || DESTDIR=$SYSROOT ninja -C "$B" install > /dev/null
 }
 
 case "${1:-all}" in
 configure) shift; configure "$@" ;;
 build) build ;;
 install) install_stage ;;
-all) build && install_stage ;;
+# (not joined with &&: that would switch off "set -e" inside build, so after a failed build,
+# install_stage would delete the old stage and compile again with one job per processor)
+all) build; install_stage ;;
 esac

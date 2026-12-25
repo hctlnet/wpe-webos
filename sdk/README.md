@@ -12,14 +12,14 @@ about twice as fast to the first frame and with ~45 % less memory than the Debia
 | path | content |
 | --- | --- |
 | `docker/Dockerfile` | host tools (cmake, ninja, meson, ruby, perl, python3, gperf, unifdef, bison, glib tools); the SDK is mounted read-only |
-| `sources.lock`, `scripts/fetch-sources.sh` | all sources with pinned sha256 (WebKit and GNOME sums cross-checked with upstream) |
+| `sources.lock`, `scripts/fetch-sources.sh` | all sources with pinned sha256 (sums of WebKit, GStreamer and GNOME cross-checked with upstream); a damaged or incomplete archive is fetched again |
 | `cross/` | CMake toolchain file and meson cross file for the SDK |
 | `scripts/run.sh` | runs a command in the container: `nice -n 19 ionice -c3`, `JOBS` (default 3); `WEBOS_SDK_HOST` = SDK elsewhere on the host; as non-root it runs as that user |
-| `scripts/build-deps.sh` | brotli, nghttp2, libpsl, libsoup 3, glib-networking (OpenSSL), harfbuzz, libwebp, woff2, libepoxy, libgpg-error, libgcrypt, libtasn1 into `sysroot/` (a writable copy of the SDK sysroot); on request the GStreamer plugins of the media build into `stage-gst/` |
-| `scripts/build-webkit.sh` | unpack, apply `patches/webkit/*.patch`, configure, build, install (`stage/` and `sysroot/`); `MEDIA=1` = the media build (`build/webkit-media`, `stage-media/`); changed patches are synced into the unpacked tree file by file |
-| `scripts/build-helper.sh` | tvf-web against that WebKit (`$ORIGIN/../lib` as rpath) |
+| `scripts/build-deps.sh` | brotli, nghttp2, libpsl, libsoup 3, glib-networking (OpenSSL), harfbuzz, libwebp, woff2, libepoxy, libgpg-error, libgcrypt, libtasn1 into `sysroot/` (a writable copy of the SDK sysroot); on request the GStreamer plugins of the media build into `stage-gst/`. `build/<package>.done` says what a package was built from; after a change in `sources.lock`, in the patches or in its recipe it is built again |
+| `scripts/build-webkit.sh` | unpack, apply `patches/webkit/*.patch`, configure, build (`build/webkit-<version>`), install (`stage/`); `MEDIA=1` = the media build (`build/webkit-media-<version>`, `stage-media/`); changed patches are synced into the unpacked tree file by file |
+| `scripts/build-helper.sh` | tvf-web against that WebKit (`$ORIGIN/../lib` as rpath); `MEDIA=1`: against the media build |
 | `scripts/build-gst-tvf.sh`, `../helper/gsttvf.c` | the TVF GStreamer sinks of the media build (below) into `stage-gst/` |
-| `scripts/bundle-sdk.py` | bundle: everything except glibc, EGL/GLES and Wayland, which come from the TV; `--media`: the media build plus GStreamer plugins |
+| `scripts/bundle-sdk.py` | bundle: everything except glibc, EGL/GLES and Wayland, which come from the TV; `--media`: the media build plus GStreamer plugins. Stops if something was not built from the sources in `sources.lock` |
 | `wsl/` | building on a faster machine in the LAN (WSL2 + Docker): `pack.sh full\|update` packs, serves and receives the bundle back (below) |
 | `tests/mse/` | offline MSE check (dash.js) of the media build under qemu |
 | `compat/glibc-compat.h` | force-included: constants the SDK's glibc 2.12 / Linux 3.10 headers lack |

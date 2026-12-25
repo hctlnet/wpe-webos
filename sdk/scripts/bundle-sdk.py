@@ -8,11 +8,15 @@ WebKit (stage/), our dependencies and the SDK's libraries (sysroot/) are bundled
 the GStreamer plugins it needs (ours from stage-gst/, the rest from the SDK);
 glibc, EGL/GLES (Mali) and Wayland come from the TV. Data files (CA bundle,
 fonts, xkb) are taken from the Debian bundle in ../out/tvf-web-armhf.
+
+The bundle is put together in OUTDIR.part and takes the place of OUTDIR only when
+it is complete. What was built must match sources.lock, otherwise it stops.
 """
 import glob, os, re, shutil, subprocess, sys, tarfile
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-out = sys.argv[1]
+target = sys.argv[1].rstrip("/")
+out = target + ".part"
 with_jsc = "--jsc" in sys.argv[2:]  # also the jsc shell (JavaScript tests)
 with_media = "--media" in sys.argv[2:]
 STAGE = f"{HERE}/stage-media/usr" if with_media else f"{HERE}/stage/usr"
@@ -33,6 +37,37 @@ GST_SDK = ["libgstcoreelements.so", "libgsttypefindfunctions.so", "libgstplaybac
 FROM_TV = {"libc.so.6", "libm.so.6", "libpthread.so.0", "librt.so.1", "libdl.so.2", "ld-linux.so.3",
            "libresolv.so.2", "libutil.so.1", "libcrypt.so.1", "libEGL.so.1", "libGLESv2.so.2", "libgbm.so.1",
            "libwayland-client.so.0", "libwayland-server.so.0", "libwayland-egl.so.1"}
+
+# What the libraries were built from is in build/<package>.done (scripts/build-deps.sh),
+# WebKit's version in its .pc file. A new version in sources.lock that has not been
+# built yet would otherwise be named in the notice while the old one is in the bundle.
+LOCK, built = {}, {}
+with open(f"{HERE}/sources.lock") as h:
+    for line in h:
+        p = line.split()
+        if len(p) == 4 and not p[0].startswith("#"):
+            LOCK[p[0]] = p[1:]
+for n in LOCK:
+    if n == "wpewebkit":
+        files = [f"{STAGE}/lib/pkgconfig/wpe-webkit-2.0.pc"]
+    else:
+        files = [f"{HERE}/build/{n.replace('-', '_')}.done"]
+    for f in files:
+        try:
+            with open(f) as h:
+                text = h.read()
+        except OSError:
+            text = ""
+        if n == "wpewebkit":
+            m = re.search(r"^Version: *(\S+)", text, re.M)
+            built[n] = [m.group(1)] + LOCK[n][1:] if m else None
+        else:
+            built[n] = text.split("\n")[0].split()[1:] or None
+stale = [n for n in LOCK if built[n] != LOCK[n] and (with_media or not n.startswith("gst"))]
+if stale:
+    sys.exit("not built as sources.lock says: "
+             + ", ".join(f"{n} {LOCK[n][0]} (there is {built[n][0] if built[n] else 'none'})" for n in stale)
+             + " - run scripts/build-deps.sh and scripts/build-webkit.sh")
 
 shutil.rmtree(out, ignore_errors=True)
 for d in ["bin", "lib/gio/modules", "libexec/injected-bundle", "etc/fonts", "etc/ssl", "share/fonts"]:
@@ -74,7 +109,7 @@ def add_lib(name):
 
 add_file(f"{HERE}/build/helper/tvf-web", f"{out}/bin/tvf-web")
 if with_jsc:
-    add_file(f"{HERE}/build/webkit/bin/jsc", f"{out}/bin/jsc")
+    add_file(f"{HERE}/build/webkit-{LOCK['wpewebkit'][0]}/bin/jsc", f"{out}/bin/jsc")
 for p in ["WPEWebProcess", "WPENetworkProcess", "WPEGPUProcess"]:
     f = f"{STAGE}/libexec/wpe-webkit-2.0/{p}"
     if os.path.exists(f):
@@ -133,19 +168,13 @@ with open(sorted(glob.glob(f"{STAGE}/lib/libWPEWebKit-2.0.so.*"))[0], "rb") as h
         features.append("eme")
 with open(f"{out}/features", "w") as f:
     f.write("".join(x + "\n" for x in features))
-print("Faehigkeiten:", " ".join(features) or "-")
+print("features:", " ".join(features) or "-")
 # licences: every file in the bundle belongs to a component; its licence texts go
 # to share/licenses/<component>/, the list (version, licence, source) to
 # share/licenses/NOTICE.txt. Built here (sources.lock): the texts come from the
 # source tarball; from the webOS SDK or the Debian data: ../licenses/sdk/ (see
 # its README); ours: the repository's LICENSE.
 REPO = os.path.dirname(HERE)
-LOCK = {}
-with open(f"{HERE}/sources.lock") as h:
-    for line in h:
-        p = line.split()
-        if len(p) >= 3 and not p[0].startswith("#"):
-            LOCK[p[0]] = (p[1], p[2])
 
 
 def pc_version(name):
@@ -299,7 +328,7 @@ for name, _, lic, origin in COMPONENTS:
         shutil.copy2(f"{REPO}/LICENSE", f"{d}/LICENSE")
         texts = ["LICENSE"]
     elif origin[0] == "lock":
-        version, url = LOCK[origin[1]]
+        version, url = LOCK[origin[1]][:2]
         source = url + (" + sdk/patches/webkit" if origin[1] == "wpewebkit" else "")
         texts = lock_texts(origin[1], origin[2] if len(origin) > 2 else None, d)
     else:
@@ -332,6 +361,10 @@ for root, _, files in os.walk(out):
             if h.read(4) != b"\x7fELF":
                 continue
         subprocess.run([STRIP, "--strip-unneeded", f], check=False)
-print("fehlend:", " ".join(sorted(missing)) or "-")
-print("vom TV:", " ".join(sorted(tv)))
-print("Bibliotheken:", len(copied))
+print("from the TV:", " ".join(sorted(tv)))
+print("libraries:", len(copied))
+if missing:
+    sys.exit("MISSING LIBRARIES: " + " ".join(sorted(missing)) + f" - the incomplete bundle is in {out}")
+shutil.rmtree(target, ignore_errors=True)
+os.rename(out, target)
+print("bundle:", target)

@@ -17,4 +17,4 @@ cp /work/helper-src/ocdm/open_cdm.h /work/helper-src/ocdm/open_cdm_adapter.h $O/
 $SDK/bin/arm-webos-linux-gnueabi-gcc --sysroot=$SYSROOT -shared -fPIC -O2 -Wall -Wextra \
     -fvisibility=hidden -Wl,-soname,libocdm.so -I/work/helper-src \
     -o $O/lib/libocdm.so /work/helper-src/tvf-ocdm.c $(pkg-config --cflags --libs gstreamer-1.0) -lpthread
-echo "gebaut: $O/lib/libocdm.so"
+echo "built: $O/lib/libocdm.so"

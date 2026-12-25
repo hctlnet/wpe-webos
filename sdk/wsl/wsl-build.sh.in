@@ -40,11 +40,12 @@ echo "== installieren"
 step logs/webkit-media-install.log env MEDIA=1 ./scripts/run.sh sh scripts/build-webkit.sh install
 echo "== TVF-Sinks und tvf-web"
 step logs/gst-tvf.log ./scripts/run.sh sh scripts/build-gst-tvf.sh
-step logs/helper.log ./scripts/run.sh sh scripts/build-helper.sh
+step logs/helper.log env MEDIA=1 ./scripts/run.sh sh scripts/build-helper.sh
 echo "== Bundle"
-python3 scripts/bundle-sdk.py out/tvf-web-sdk-media-armhf --media 2>&1 | tee logs/bundle-media.log
-[ -x out/tvf-web-sdk-media-armhf/bin/tvf-web ] || { up logs/bundle-media.log; exit 1; }
-tar -czf out/tvf-web-sdk-media-armhf.tgz -C out tvf-web-sdk-media-armhf
+step logs/bundle-media.log python3 scripts/bundle-sdk.py out/tvf-web-sdk-media-armhf --media
+cat logs/bundle-media.log
+tar -czf out/bundle.part -C out tvf-web-sdk-media-armhf || exit 1
+mv out/bundle.part out/tvf-web-sdk-media-armhf.tgz
 echo "== fertig nach $(( ($(date +%s) - t0) / 60 )) min: $PWD/out/tvf-web-sdk-media-armhf.tgz"
 up out/tvf-web-sdk-media-armhf.tgz
 up logs/webkit-media-build.log
