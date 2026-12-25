@@ -154,8 +154,10 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
 * `0012-webkitwebsrc-range-answered-with-200.patch` - WebKit's HTTP source stops a download when its
   queue is full and resumes it with a range request; ORF's DASH CDN answers that with the whole
   segment (200, despite `Accept-Ranges: bytes`) and playback failed ("unexpected 200 HTTP status code
-  for range request"). Now the bytes before the requested position are dropped and the resource is
-  not stopped again.
+  for range request"). Now the bytes before the requested position are dropped, and the download of
+  such a resource is not stopped any more. The page can still seek in it as often as it likes: simple
+  servers that do not know byte ranges behave the same way, and a looping video seeks back to its start
+  after every round.
 * `0013-thunder-cdm-hardware-robustness.patch` - the Thunder CDM offered only `""`,
   `SW_SECURE_DECODE` and `SW_SECURE_CRYPTO`, so pages asking for Widevine `HW_SECURE_ALL` or PlayReady
   `3000` (dash.js' levels for `com.microsoft.playready.recommendation`) got no key system access - the

@@ -1,42 +1,61 @@
 --- a/Source/WebCore/platform/graphics/gstreamer/WebKitWebSourceGStreamer.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/WebKitWebSourceGStreamer.cpp
-@@ -123,6 +123,9 @@
+@@ -124,6 +124,11 @@
          unsigned requestNumber { 1 };
          uint64_t requestedPosition { 0 };
          uint64_t stopPosition { UINT64_MAX };
-+        // A range request answered with the whole resource (200): bytes before requestedPosition
-+        // still to drop.
++        // The server has answered a range request with the whole resource (200). Seeking works
++        // all the same: the bytes before requestedPosition are dropped (this many are left).
++        // But a download that was stopped would start all over again, so it is not stopped.
++        bool areRangesIgnored { false };
 +        uint64_t bytesToSkip { 0 };
  
          bool isRequestPending { true };
          HashSet<RefPtr<WebCore::SecurityOrigin>> origins;
-@@ -1086,7 +1089,15 @@
+@@ -291,6 +296,7 @@
+         members->didPassAccessControlCheck = false;
+         members->redirectedURI = CString();
+         members->isSeekable = false;
++        members->areRangesIgnored = false;
+         members->size = { };
+         members->requestedPosition = 0;
+         members->stopPosition = UINT64_MAX;
+@@ -439,7 +445,7 @@
+     if (!members->size)
+         return;
+ 
+-    if (!members->isSeekable || members->size <= SMALL_MEDIA_RESOURCE_MAX_SIZE) {
++    if (!members->isSeekable || members->areRangesIgnored || members->size <= SMALL_MEDIA_RESOURCE_MAX_SIZE) {
+         GST_TRACE_OBJECT(src, "download cannot be stopped/restarted");
+         return;
+     }
+@@ -1104,7 +1110,16 @@
          return;
      }
  
 -    if (members->requestedPosition) {
 +    members->bytesToSkip = 0;
 +    if (members->requestedPosition && response.httpStatusCode() == httpStatus200OK) {
-+        // Some servers advertise Accept-Ranges but answer a range request with the whole resource
-+        // (CDNs that package DASH segments on the fly). This happens when a stopped download is
-+        // resumed (stopLoaderIfNeeded): drop the bytes before the requested position instead of
-+        // failing, and do not stop and restart this resource again (see isSeekable below).
++        // Some servers answer a range request with the whole resource: simple ones that know
++        // nothing of ranges, but also CDNs that package DASH segments on the fly and advertise
++        // Accept-Ranges. This happens after a seek and when a stopped download is resumed
++        // (stopLoaderIfNeeded). Drop the bytes before the requested position instead of failing.
 +        GST_DEBUG_OBJECT(src.get(), "R%u: 200 for a range request, dropping the first %" G_GUINT64_FORMAT " bytes", m_requestNumber, members->requestedPosition);
++        members->areRangesIgnored = true;
 +        members->bytesToSkip = members->requestedPosition;
 +    } else if (members->requestedPosition) {
          // Seeking ... we expect a 206 == PARTIAL_CONTENT
          if (response.httpStatusCode() != httpStatus206PartialContent) {
              // Range request completely failed.
-@@ -1099,7 +1110,7 @@
+@@ -1114,6 +1129,7 @@
+             completionHandler(ShouldContinuePolicyCheck::No);
+             return;
+         }
++        members->areRangesIgnored = false;
          GST_DEBUG_OBJECT(src.get(), "R%u: Range request succeeded", m_requestNumber);
      }
  
--    members->isSeekable = length > 0 && g_ascii_strcasecmp("none", response.httpHeaderField(HTTPHeaderName::AcceptRanges).utf8().data());
-+    members->isSeekable = length > 0 && g_ascii_strcasecmp("none", response.httpHeaderField(HTTPHeaderName::AcceptRanges).utf8().data()) && !members->bytesToSkip;
- 
-     GST_DEBUG_OBJECT(src.get(), "R%u: Size: %" G_GUINT64_FORMAT ", isSeekable: %s", m_requestNumber, length, boolForPrinting(members->isSeekable));
-     if (length > 0)
-@@ -1197,7 +1208,16 @@
+@@ -1215,7 +1231,16 @@
          members->downloadStartTime = WallTime::now();
      }
  
@@ -54,7 +73,7 @@
      GST_LOG_OBJECT(src.get(), "R%u: Have %d bytes of data", m_requestNumber, length);
  
      members->readPosition += length;
-@@ -1207,7 +1227,6 @@
+@@ -1225,7 +1250,6 @@
          gst_structure_new("webkit-network-statistics", "read-position", G_TYPE_UINT64, members->readPosition, "size", G_TYPE_UINT64, members->size.value_or(0), nullptr)));
  
      checkUpdateBlocksize(length);
