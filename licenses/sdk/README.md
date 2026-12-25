@@ -2,7 +2,8 @@
 
 `sdk/scripts/bundle-sdk.py` puts these into every tvf-web bundle
 (`share/licenses/`), next to the licence files it reads from the source
-tarballs of everything built here (`sdk/sources.lock`).
+tarballs of everything built here (`sdk/sources.lock`). SQLite is built here
+as well, but its tarball has no such file: `sqlite.txt` is its text.
 
 Where the SDK sysroot ships the upstream text it is used (ICU `icu.txt`,
 libjpeg-turbo, PCRE2). For the other libraries the SDK has none; their texts

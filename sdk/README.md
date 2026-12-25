@@ -16,7 +16,7 @@ the Debian bundle (results below).
 | `sources.lock`, `scripts/fetch-sources.sh` | all sources with pinned sha256 (sums of WebKit, GStreamer and GNOME cross-checked with upstream); a damaged or incomplete archive is fetched again |
 | `cross/` | CMake toolchain file and meson cross file for the SDK |
 | `scripts/run.sh` | runs a command in the container: `nice -n 19 ionice -c3`, `JOBS` (default 3); `WEBOS_SDK_HOST` = SDK elsewhere on the host; as non-root it runs as that user |
-| `scripts/build-deps.sh` | brotli, nghttp2, libpsl, libsoup 3, glib-networking (OpenSSL), harfbuzz, libwebp, woff2, libepoxy, libgpg-error, libgcrypt, libtasn1 into `sysroot/` (a writable copy of the SDK sysroot); with `MEDIA=1` also GStreamer, which replaces the SDK's there. `build/<package>.done` says what a package was built from; after a change in `sources.lock`, in the patches or in its recipe it is built again |
+| `scripts/build-deps.sh` | OpenSSL, GLib, libpng, FreeType, libxml2 and SQLite, which take the place of the SDK's versions, and brotli, nghttp2, libpsl, libsoup 3, glib-networking (OpenSSL), harfbuzz, libwebp, woff2, libepoxy, libgpg-error, libgcrypt, libtasn1 into `sysroot/` (a writable copy of the SDK sysroot); with `MEDIA=1` also GStreamer, which replaces the SDK's there. `build/<package>.done` says what a package was built from; after a change in `sources.lock`, in the patches or in its recipe it is built again |
 | `scripts/build-webkit.sh` | unpack, apply `patches/webkit/*.patch`, configure, build (`build/webkit-<version>`), install (`stage/`); `MEDIA=1` = the media build (`build/webkit-media-<version>`, `stage-media/`); changed patches are synced into the unpacked tree file by file |
 | `scripts/build-helper.sh` | tvf-web against that WebKit (`$ORIGIN/../lib` as rpath); `MEDIA=1`: against the media build |
 | `scripts/build-gst-tvf.sh`, `../helper/gsttvf.c` | the TVF GStreamer sinks of the media build (below) into `stage-gst/` |
@@ -51,10 +51,18 @@ python3 scripts/bundle-sdk.py out/tvf-web-sdk-media-armhf --media
 
 **Updating.** Pages from the internet run in this engine, and WebKit's own sandbox is off
 (`ENABLE_BUBBLEWRAP_SANDBOX`), so its processes only have the TV's app jail around them. Therefore look
-through the security advisories of WPE WebKit, GStreamer and libsoup before every release and take their
-latest stable versions: change version, URL and checksum in `sources.lock` (compare the sum with the one upstream
-publishes), then run the commands above; only what has changed is built again. When a WebKit patch no
+through the security advisories of WPE WebKit, GStreamer and everything else in `sources.lock` before every
+release and take the latest stable versions: change version, URL and checksum (compare the sum with the one
+upstream publishes), then run the commands above; only what has changed is built again. When a WebKit patch no
 longer applies, `scripts/mkpatch.sh` creates it again.
+
+What still comes from the SDK reads nothing from the network, or has had no fix that matters here (checked on
+2026-12-25). fontconfig and Expat only read the bundle's own `fonts.conf` and fonts, xkbcommon its keymaps, and
+the patterns PCRE2 gets are WebKit's and GLib's. libjpeg-turbo 2.1.5 does read pictures, but all that has been
+fixed since concerns lossless and 12-bit JPEG, scaling, cropping or its own programs, and WebKit uses none of
+these. ICU 73.2 does read text; the known faults are in its tool `genrb` and in the X11 converter, which no
+page can choose, because WebKit only opens the encodings on its own list (`TextCodecICU.cpp`). Look at these
+two again before a release.
 
 ## Findings before the build
 
@@ -84,7 +92,9 @@ renderbuffers that are read back into the shared-memory buffers the UI process g
 **Libraries.** SDK sysroot: glib 2.82.5, ICU 73.2, libxml2 2.13.6, sqlite 3.48, freetype 2.13.3, fontconfig
 2.16.0, OpenSSL 3.4.1, xkbcommon 1.7.0, libpng 1.6.46, libjpeg-turbo 2.1.5 - all above WebKit 2.54's
 minimums (glib 2.70, ICU 70.1, libxml2 2.9.13, freetype 2.9). Missing and built here: harfbuzz, libsoup 3,
-libpsl, nghttp2, brotli, glib-networking, libwebp, woff2, libepoxy, libgcrypt/libgpg-error, libtasn1. The
+libpsl, nghttp2, brotli, glib-networking, libwebp, woff2, libepoxy, libgcrypt/libgpg-error, libtasn1. Since
+2026-12-25 glib, libxml2, sqlite, freetype, OpenSSL and libpng are built here too: the SDK's versions have known
+vulnerabilities in the code that reads data from the network. The
 SDK's glibc is 2.12 (binaries need nothing newer, the TV has 2.35). From the TV at run time: glibc,
 `libEGL`/`libGLESv2` (stubs for `libmali.so`), `libwayland-*`. Mali itself pulls in the TV's
 `libglib-2.0.so.0` (2.72), `libffi.so.8`, `libstdc++.so.6` (GCC 11) and `libgcc_s` - the bundle has newer

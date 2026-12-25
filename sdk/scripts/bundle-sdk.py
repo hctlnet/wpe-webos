@@ -185,18 +185,13 @@ def pc_version(name):
     return "?"
 
 
-def lib_version(soname):
-    """Version from the real file name of a sysroot library (libbz2.so.1 -> 1.0.8), for those without .pc."""
-    real = os.path.basename(os.path.realpath(f"{SYSROOT}/usr/lib/{soname}"))
-    return real.split(".so.", 1)[1] if ".so." in real else "?"
-
-
 SDK_NAME = "webOS SDK (arm-webos-linux-gnueabi_sdk-buildroot)"
 DEB_NAME = "Debian data files (out/tvf-web-armhf)"
 GST_BASE = r"lib/(gstreamer-1\.0/libgst(app|typefindfunctions|playback)\.so|libgst(allocators|app|audio|fft|pbutils|riff|rtp|tag|video)-1\.0\.so)"
 GST_BAD = r"lib/(gstreamer-1\.0/libgst(videoparsersbad|subenc|dash|hls|mpegtsdemux)\.so|libgst(codecparsers|isoff|mpegts|adaptivedemux|uridownloader)-1\.0\.so)"
 # name, files in the bundle (regex), licence, origin:
-#   ("ours",) | ("lock", sources.lock name, [paths in the source, default: top-level licence files])
+#   ("ours",) | ("lock", sources.lock name, [paths in the source, default: top-level licence files],
+#                text in licenses/sdk if the source has none)
 #   | ("sdk", text in licenses/sdk, version, where from)
 COMPONENTS = [
     ("tvf-web", r"^(bin/tvf-web|run\.sh|features)$", "GPL-3.0-or-later", ("ours",)),
@@ -231,24 +226,23 @@ COMPONENTS = [
     ("gcc-runtime", r"^lib/lib(atomic|gcc_s|stdc\+\+)\.so", "GPL-3.0-or-later WITH GCC-exception-3.1",
      ("sdk", "gcc-runtime.txt", "GCC " + subprocess.run([SDKBIN + "gcc", "-dumpversion"], capture_output=True,
                                                          text=True).stdout.strip(), SDK_NAME)),
-    ("bzip2", r"^lib/libbz2", "bzip2-1.0.6", ("sdk", "bzip2.txt", lib_version("libbz2.so.1"), SDK_NAME)),
-    ("openssl", r"^lib/lib(crypto|ssl)\.so", "Apache-2.0", ("sdk", "openssl.txt", pc_version("openssl"), SDK_NAME)),
+    ("openssl", r"^lib/lib(crypto|ssl)\.so", "Apache-2.0", ("lock", "openssl")),
     ("expat", r"^lib/libexpat", "MIT", ("sdk", "expat.txt", pc_version("expat"), SDK_NAME)),
     ("libffi", r"^lib/libffi", "MIT", ("sdk", "libffi.txt", pc_version("libffi"), SDK_NAME)),
     ("fontconfig", r"^(lib/libfontconfig|etc/fonts/)", "MIT-style (fontconfig licence)",
      ("sdk", "fontconfig.txt", pc_version("fontconfig"), SDK_NAME)),
     ("freetype", r"^lib/libfreetype", "FTL OR GPL-2.0-or-later",
-     ("sdk", "freetype.txt", "libtool " + pc_version("freetype2"), SDK_NAME)),
+     ("lock", "freetype", ["LICENSE.TXT", "docs/FTL.TXT", "docs/GPLv2.TXT"])),
     ("glib", r"^lib/lib(glib|gio|gobject|gmodule)-2\.0", "LGPL-2.1-or-later",
-     ("sdk", "glib.txt", pc_version("glib-2.0"), SDK_NAME)),
+     ("lock", "glib", ["LICENSES/LGPL-2.1-or-later.txt"])),
     ("icu", r"^lib/libicu", "Unicode-3.0 (ICU licence)", ("sdk", "icu.txt", pc_version("icu-uc"), SDK_NAME)),
     ("libjpeg-turbo", r"^lib/libjpeg", "IJG AND BSD-3-Clause AND Zlib",
      ("sdk", "libjpeg-turbo.txt", pc_version("libjpeg"), SDK_NAME)),
     ("pcre2", r"^lib/libpcre2", "BSD-3-Clause WITH PCRE2-exception", ("sdk", "pcre2.txt", pc_version("libpcre2-8"), SDK_NAME)),
-    ("libpng", r"^lib/libpng", "libpng-2.0", ("sdk", "libpng.txt", pc_version("libpng16"), SDK_NAME)),
-    ("sqlite", r"^lib/libsqlite3", "blessing (public domain)", ("sdk", "sqlite.txt", pc_version("sqlite3"), SDK_NAME)),
+    ("libpng", r"^lib/libpng", "libpng-2.0", ("lock", "libpng")),
+    ("sqlite", r"^lib/libsqlite3", "blessing (public domain)", ("lock", "sqlite", None, "sqlite.txt")),
     ("xkbcommon", r"^lib/libxkbcommon", "MIT", ("sdk", "xkbcommon.txt", pc_version("xkbcommon"), SDK_NAME)),
-    ("libxml2", r"^lib/libxml2", "MIT", ("sdk", "libxml2.txt", pc_version("libxml-2.0"), SDK_NAME)),
+    ("libxml2", r"^lib/libxml2", "MIT", ("lock", "libxml2")),
     ("zlib", r"^lib/libz\.so", "Zlib", ("sdk", "zlib.txt", pc_version("zlib"), SDK_NAME)),
     ("xkeyboard-config", r"^share/X11/", "MIT-style (xkeyboard-config)", ("sdk", "xkeyboard-config.txt", "Debian", DEB_NAME)),
     ("dejavu-fonts", r"^share/fonts/DejaVu", "Bitstream-Vera AND public domain", ("sdk", "dejavu.txt", "Debian", DEB_NAME)),
@@ -324,6 +318,9 @@ for name, _, lic, origin in COMPONENTS:
         version, url = LOCK[origin[1]][:2]
         source = url + (" + sdk/patches/webkit" if origin[1] == "wpewebkit" else "")
         texts = lock_texts(origin[1], origin[2] if len(origin) > 2 else None, d)
+        if len(origin) > 3:
+            shutil.copy2(f"{REPO}/licenses/sdk/{origin[3]}", f"{d}/{origin[3]}")
+            texts.append(origin[3])
     else:
         version, source = origin[2], origin[3]
         shutil.copy2(f"{REPO}/licenses/sdk/{origin[1]}", f"{d}/{origin[1]}")
