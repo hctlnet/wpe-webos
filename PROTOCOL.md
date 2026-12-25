@@ -54,7 +54,7 @@ The first message from tvf-web is `ready`; it carries a memfd as `SCM_RIGHTS` an
 | `{"cmd":"scroll","dy":D,"x":X,"y":Y}` | `x`, `y` optional (centre) | wheel steps at X,Y: `D` > 0 up, < 0 down (`wheel` event, scrolls the element under X,Y) |
 | `{"cmd":"eval","js":S,"id":I}` | | evaluate S in the page's main world; answer `evalResult` |
 | `{"cmd":"userScript","js":S}` | | inject S at document start into all frames of every **later** load (OIPF polyfill) |
-| `{"cmd":"clearUserScripts"}` | | remove them (the console hook stays) |
+| `{"cmd":"clearUserScripts"}` | | remove them (tvf-web's own scripts for messages and the console stay) |
 | `{"cmd":"resize","w":W,"h":H}` | | new size; answered by `buffers` |
 | `{"cmd":"visible","on":false}` | | page hidden/visible (WebKit throttles hidden pages) |
 | `{"cmd":"close"}` | | quit; tvf-web sends `exit` and ends |
@@ -67,8 +67,8 @@ The first message from tvf-web is `ready`; it carries a memfd as `SCM_RIGHTS` an
 | `loaded` | `url` - main document finished |
 | `loadFailed` | `url`, `error` |
 | `tlsError` | `url`, `flags` (GTlsCertificateFlags: 1 unknown CA, 2 bad identity, 8 expired, ...) - the load fails, nothing is accepted |
-| `msg` | `data` - what the page sent with `window.webkit.messageHandlers.tvf.postMessage(x)` (JSON value) |
-| `console` | `text` - `console.*` output and uncaught errors of the page (`"error ReferenceError: ... @url:line"`) |
+| `msg` | `data` - what the page sent with `window.webkit.messageHandlers.tvf.postMessage(x)` (JSON value). Only the page itself can send, not the frames embedded in it |
+| `console` | `text` - `console.*` output and uncaught errors of the page and its frames (`"error ReferenceError: ... @url:line"`), at most 20 lines per second and 4000 characters per line; `"warn N more console lines dropped"` says what is missing |
 | `evalResult` | `id`, `value` (JSON value) or `error` |
 | `crashed` | `reason`: `crashed`, `memory` or `terminated` - the WebProcess died; `load` again to recover |
 | `exit` | tvf-web ends (after `close`, or when the socket closes) |

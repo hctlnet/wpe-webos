@@ -783,19 +783,50 @@ static char *js_to_text(JSCValue *v) {
     return s ? s : jsc_value_to_string(v);
 }
 
+static void send_console(const char *text) {
+    if (g_ctl >= 0) {
+        cJSON *j = ev("console");
+        cJSON_AddStringToObject(j, "text", text);
+        send_json(j, -1);
+    } else
+        fprintf(stderr, "[console] %s\n", text);
+}
+
+/* A page can write to its console endlessly. The script in the page
+ * (PAGE_SCRIPT) already limits each frame; this is the limit for all frames
+ * together, which keeps TVF's log file from growing without bounds */
+#define CONSOLE_LINES 20 /* per second */
+
+static int console_ok(void) {
+    static double since;
+    static int lines, dropped;
+    double now = now_ms();
+    if (now - since >= 1000) {
+        if (dropped) {
+            char t[64];
+            snprintf(t, sizeof(t), "warn %d more console lines dropped", dropped);
+            send_console(t);
+        }
+        since = now;
+        lines = dropped = 0;
+    }
+    if (++lines <= CONSOLE_LINES) return 1;
+    dropped++;
+    return 0;
+}
+
 static void on_script_msg(WebKitUserContentManager *m, JSCValue *v, gpointer user) {
     (void) m;
     const char *kind = user;
-    char *s = js_to_text(v);
     if (!strcmp(kind, "console")) {
-        cJSON *j = ev("console");
-        cJSON_AddStringToObject(j, "text", s);
-        if (g_ctl >= 0) send_json(j, -1);
-        else {
-            fprintf(stderr, "[console] %s\n", s);
-            cJSON_Delete(j);
-        }
-    } else {
+        if (!console_ok()) return;
+        char *t = js_to_text(v);
+        send_console(t);
+        g_free(t);
+        return;
+    }
+    char *s = js_to_text(v);
+    {
         cJSON *j = ev("msg");
         cJSON *data = cJSON_Parse(s);
         if (data) cJSON_AddItemToObject(j, "data", data);
@@ -997,22 +1028,65 @@ static gboolean on_decide_policy(WebKitWebView *v, WebKitPolicyDecision *d, WebK
     return TRUE;
 }
 
-static void add_user_script(const char *js) {
+/* Only the page itself may talk to TVF, not the frames of other sites that are
+ * embedded in it (advertisements, consent dialogs). WebKit's message handlers do
+ * not say which frame has called them. So they live in a script world of their
+ * own, which no page script can reach, and the script there only takes messages
+ * from the top frame.
+ *
+ * The two worlds share the DOM: a message travels as a custom event on the
+ * window. The page still finds window.webkit.messageHandlers.tvf as before (TVF's
+ * scripts use it). Which of the two scripts runs first is not defined, so an
+ * event that nobody has taken waits for "tvf-up".
+ *
+ * When a page reopens its document (document.open), all listeners are lost, and
+ * WebKit runs the scripts once more: both then register again. */
+#define WORLD "tvf"
+
+static const char *BRIDGE_SCRIPT =
+    "(function(){var w=window,h=w.webkit&&w.webkit.messageHandlers;if(!h)return;"
+    "function hear(n,to){var k='on '+n;w[k]=w[k]||function(e){e.preventDefault();to.postMessage(e.detail)};"
+    "w.addEventListener(n,w[k],true)}"
+    "hear('tvf-console',h.tvfconsole);if(w.top===w)hear('tvf-msg',h.tvf);"
+    "w.dispatchEvent(new CustomEvent('tvf-up'))})();";
+
+/* In every frame, in the world of the page: window.webkit (top frame) and the
+ * console, at most 20 lines per second (CONSOLE_LINES) */
+static const char *PAGE_SCRIPT =
+    "(function(){var w=window;if(w.__tvfListen){w.__tvfListen();return}"
+    "var D=w.dispatchEvent,A=w.addEventListener,E=w.CustomEvent,N=Date.now,M=Array.prototype.map,"
+    "J=JSON.stringify,q=[],t=0,n=0,d=0;"
+    "function out(k,m){if(D.call(w,new E(k,{detail:m,cancelable:true}))&&q.length<200)q.push([k,m])}"
+    "function up(){var l=q;q=[];for(var i=0;i<l.length;i++)out(l[i][0],l[i][1])}"
+    "function s(a){try{return typeof a==='string'?a:J(a)}catch(e){return String(a)}}"
+    "function line(l,a){try{var x=N();if(x-t>=1000||x<t){"
+    "if(d)out('tvf-console','warn '+d+' more console lines dropped');t=x;n=d=0}"
+    "if(++n>20)d++;else out('tvf-console',(l+' '+M.call(a,s).join(' ')).slice(0,4000))}catch(e){}}"
+    "function err(e){line('error',[e.message+' @'+e.filename+':'+e.lineno])}"
+    "function listen(){A.call(w,'tvf-up',up);A.call(w,'error',err)}"
+    "listen();Object.defineProperty(w,'__tvfListen',{value:listen});"
+    "['log','info','warn','error','debug'].forEach(function(l){var o=console[l];console[l]=function(){"
+    "line(l,arguments);return o.apply(console,arguments)}});"
+    "if(w.top===w)Object.defineProperty(w,'webkit',{configurable:true,value:{messageHandlers:{tvf:{"
+    "postMessage:function(m){out('tvf-msg',m)}}}}})})();";
+
+static void add_script(const char *js, const char *world) {
     WebKitUserContentManager *ucm = webkit_web_view_get_user_content_manager(g_view);
-    WebKitUserScript *us = webkit_user_script_new(js, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
-                                                  WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+    WebKitUserScript *us =
+        world ? webkit_user_script_new_for_world(js, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+                                                 WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, world, NULL, NULL)
+              : webkit_user_script_new(js, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+                                       WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
     webkit_user_content_manager_add_script(ucm, us);
     webkit_user_script_unref(us);
 }
 
-static const char *CONSOLE_HOOK =
-    "(function(){var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.tvfconsole;"
-    "if(!h)return;function s(a){try{return typeof a==='string'?a:JSON.stringify(a)}catch(e){return String(a)}}"
-    "['log','info','warn','error','debug'].forEach(function(l){var o=console[l];console[l]=function(){"
-    "try{h.postMessage(l+' '+Array.prototype.map.call(arguments,s).join(' '))}catch(e){}"
-    "return o.apply(console,arguments)}});"
-    "window.addEventListener('error',function(e){try{h.postMessage('error '+e.message+' @'+e.filename+':'+e.lineno)}"
-    "catch(x){}});})();";
+static void add_user_script(const char *js) { add_script(js, NULL); }
+
+static void add_own_scripts(void) {
+    add_script(BRIDGE_SCRIPT, WORLD);
+    add_script(PAGE_SCRIPT, NULL);
+}
 
 static int create_view(const char *data_dir, const char *ua, int media) {
     WPEDisplay *display = wpe_display_headless_new();
@@ -1054,14 +1128,10 @@ static int create_view(const char *data_dir, const char *ua, int media) {
     webkit_settings_set_enable_2d_canvas_acceleration(s, FALSE);
 
     WebKitUserContentManager *ucm = webkit_user_content_manager_new();
-    webkit_user_content_manager_register_script_message_handler(ucm, "tvf", NULL);
-    webkit_user_content_manager_register_script_message_handler(ucm, "tvfconsole", NULL);
+    webkit_user_content_manager_register_script_message_handler(ucm, "tvf", WORLD);
+    webkit_user_content_manager_register_script_message_handler(ucm, "tvfconsole", WORLD);
     g_signal_connect(ucm, "script-message-received::tvf", G_CALLBACK(on_script_msg), (gpointer) "msg");
     g_signal_connect(ucm, "script-message-received::tvfconsole", G_CALLBACK(on_script_msg), (gpointer) "console");
-    WebKitUserScript *us = webkit_user_script_new(CONSOLE_HOOK, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
-                                                  WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
-    webkit_user_content_manager_add_script(ucm, us);
-    webkit_user_script_unref(us);
 
     /* a TV page starts media with sound without a click (HbbTV), WebKit's
      * default would pause an unmuted autoplay */
@@ -1071,6 +1141,7 @@ static int create_view(const char *data_dir, const char *ua, int media) {
                                           "website-policies", wp, NULL));
     g_object_unref(wp);
     if (!g_view) return -1;
+    add_own_scripts();
     WebKitColor transparent = {0, 0, 0, 0};
     webkit_web_view_set_background_color(g_view, &transparent);
     g_wview = webkit_web_view_get_wpe_view(g_view);
@@ -1148,7 +1219,7 @@ static void handle_cmd(cJSON *j) {
         if (js) add_user_script(js);
     } else if (!strcmp(cmd, "clearUserScripts")) {
         webkit_user_content_manager_remove_all_scripts(webkit_web_view_get_user_content_manager(g_view));
-        add_user_script(CONSOLE_HOOK);
+        add_own_scripts();
     } else if (!strcmp(cmd, "visible")) {
         wpe_view_set_visible(g_wview, !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "on")));
     } else if (!strcmp(cmd, "close")) {
@@ -1247,6 +1318,9 @@ int main(int argc, char **argv) {
         return 2;
     }
     signal(SIGPIPE, SIG_IGN);
+    /* before WebKit starts its first process: its processes inherit open files, and
+     * the one that handles data from the network must not get this socket */
+    if (g_ctl >= 0) fcntl(g_ctl, F_SETFD, FD_CLOEXEC);
     init_bundle(data_dir);
     /* Debian bundle: Mesa llvmpipe, Skia paints on the CPU. webOS-SDK bundle:
      * GL on the TV's Mali (vendor EGL default display), read back into SHM */
@@ -1283,7 +1357,6 @@ int main(int argc, char **argv) {
         g_free(js);
     }
     if (g_ctl >= 0) {
-        fcntl(g_ctl, F_SETFD, FD_CLOEXEC);
         if (alloc_buffers() != 0) return 1;
         send_buffers("ready");
         g_unix_fd_add(g_ctl, G_IO_IN | G_IO_HUP | G_IO_ERR, on_ctl, NULL);
