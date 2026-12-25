@@ -6,7 +6,8 @@ tvf-mock.py [SOCKET] - default @tvf-media-test (abstract). A simulated TV decode
 session: it plays in real time from the first data of an epoch while WebKit is playing,
 takes data only up to 2 s ahead of the picture (credit via ACK), reports the position
 every 200 ms and ends the stream (EOSDONE) when every stream has sent EOS and the
-picture has reached the last frame. Prints one line per event and a summary per epoch.
+picture has reached the last frame. The first picture is the one WebKit asked for
+(SEGMENT). Prints one line per event and a summary per epoch.
 """
 import json, socket, struct, sys, threading, time
 
@@ -14,7 +15,8 @@ NAME = sys.argv[1] if len(sys.argv) > 1 else "@tvf-media-test"
 WINDOW = {"video": 1 << 20, "audio": 128 << 10}  # small: the credit wait is exercised
 AHEAD = 2_000_000_000
 NO_TIME = -(1 << 63)
-M = {1: "HELLO", 2: "CAPS", 3: "DATA", 4: "FLUSH", 5: "EOS", 6: "STATE", 7: "RECT", 8: "VOLUME"}
+M = {1: "HELLO", 2: "CAPS", 3: "DATA", 4: "FLUSH", 5: "EOS", 6: "STATE", 7: "RECT", 8: "VOLUME",
+     9: "SEGMENT"}
 lock = threading.Lock()
 sessions = {}
 t0 = time.monotonic()
@@ -33,6 +35,7 @@ class Stream:
         self.sess, self.kind, self.conn = sess, kind, conn
         self.wlock = threading.Lock()
         self.epoch = 0
+        self.start = None  # SEGMENT: stream time WebKit wants to play from
         self.reset()
 
     def reset(self):
@@ -65,7 +68,9 @@ class Session:
     def start_pos(self):
         firsts = [s.first for s in self.streams.values() if s.first is not None]
         v = self.streams.get("video")
-        return v.first if v and v.first is not None else (min(firsts) if firsts else None)
+        first = v.first if v and v.first is not None else (min(firsts) if firsts else None)
+        starts = [s.start for s in self.streams.values() if s.start is not None]
+        return first if first is None or not starts else max([first] + starts)
 
 
 def summary(st, why):
@@ -139,6 +144,11 @@ def handle(conn):
                 elif typ == 6:
                     st.sess.playing = json.loads(body)["playing"]
                     log("STATE %s playing=%s" % (st.kind, st.sess.playing))
+                elif typ == 9:
+                    start, rate, epoch, _ = struct.unpack("<qdII", body[:24])
+                    if epoch == st.epoch:
+                        st.start = start
+                    log("SEGMENT %s from %s s, speed %g, epoch %d" % (st.kind, t(start), rate, epoch))
                 else:
                     log("%s %s %s" % (name, st.kind, body.decode()))
     except OSError:
@@ -170,11 +180,14 @@ def ticker():
                 elif sess.playing:
                     sess.pos += dt
                 ends = [s.end for s in sess.streams.values() if s.end is not None]
+                starts = [s.start for s in sess.streams.values() if s.start is not None]
                 all_eos = all(s.eos for s in sess.streams.values())
                 if all_eos and ends:
-                    # like TVF: at the end the position is the end of the last frame
-                    sess.pos = min(sess.pos, max(ends))
-                    if not sess.eos_sent and sess.pos >= max(ends):
+                    # like TVF: at the end the position is the end of the last frame,
+                    # but never before the seek target
+                    end = max(ends + starts)
+                    sess.pos = min(sess.pos, end)
+                    if not sess.eos_sent and sess.pos >= end:
                         sess.eos_sent = True
                         log("EOSDONE bei %.3f s" % (sess.pos / 1e9))
                         for s in sess.streams.values():
@@ -188,7 +201,7 @@ def ticker():
                         s.send(102, struct.pack("<IIQ", s.epoch, 0, s.consumed))
                 if now - last_pos_report >= 0.2:
                     for s in sess.streams.values():
-                        s.send(103, struct.pack("<q", sess.pos))
+                        s.send(103, struct.pack("<qII", sess.pos, s.epoch, 0))
         if now - last_pos_report >= 0.2:
             last_pos_report = now
 

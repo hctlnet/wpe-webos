@@ -61,8 +61,8 @@
     "audio/x-ac3; audio/x-eac3"
 
 /* protocol (PROTOCOL-MEDIA.md): 8-byte head (type, payload length; little
- * endian), sink -> TVF 1..8, TVF -> sink 101..105 */
-enum { M_HELLO = 1, M_CAPS, M_DATA, M_FLUSH, M_EOS, M_STATE, M_RECT, M_VOLUME };
+ * endian), sink -> TVF 1..9, TVF -> sink 101..105 */
+enum { M_HELLO = 1, M_CAPS, M_DATA, M_FLUSH, M_EOS, M_STATE, M_RECT, M_VOLUME, M_SEGMENT };
 enum { T_WINDOW = 101, T_ACK, T_POS, T_EOSDONE, T_ERROR };
 typedef struct {
     guint32 type, len;
@@ -74,6 +74,11 @@ typedef struct {
 } DataHead;
 #define DATA_KEY 1
 #define DATA_CRYPTO 4
+typedef struct {
+    gint64 start; /* ns, stream time WebKit wants to play from */
+    gdouble rate;
+    guint32 epoch, reserved;
+} SegmentHead;
 
 typedef struct {
     GstBaseSink parent;
@@ -592,7 +597,11 @@ static gpointer reader_main(gpointer data) {
             memcpy(&consumed, b + 8, 8);
             if (epoch == s->epoch) s->consumed = consumed;
         } else if (h.type == T_POS && h.len >= 8) {
-            memcpy(&s->pos, b, 8);
+            /* a report from before the last flush no longer counts (older
+             * versions of TVF do not send the epoch) */
+            guint32 epoch = s->epoch;
+            if (h.len >= 12) memcpy(&epoch, b + 8, 4);
+            if (epoch == s->epoch) memcpy(&s->pos, b, 8);
         } else if (h.type == T_EOSDONE && h.len >= 4) {
             guint32 epoch;
             memcpy(&epoch, b, 4);
@@ -766,6 +775,22 @@ static void send_state_msg(GstTvfSink *s) {
     g_mutex_unlock(&s->wlock);
 }
 
+/* where WebKit wants to play from, and how fast. A seek target usually lies
+ * between two key frames and the data starts at the one before it: TVF lets
+ * the TV decode up to the target without showing it. */
+static void send_segment_msg(GstTvfSink *s) {
+    SegmentHead h = {0, 1.0, 0, 0};
+    g_mutex_lock(&s->lock);
+    gboolean ok = s->hello_sent && s->have_seg;
+    if (ok) {
+        h.start = (gint64) s->seg.time;
+        h.rate = s->seg.rate;
+        h.epoch = s->epoch;
+    }
+    g_mutex_unlock(&s->lock);
+    if (ok) send_msg(s, M_SEGMENT, &h, sizeof(h), NULL, 0);
+}
+
 static gboolean tvf_set_caps(GstBaseSink *bs, GstCaps *caps) {
     GstTvfSink *s = (GstTvfSink *) bs;
     const GstStructure *st = gst_caps_get_structure(caps, 0);
@@ -820,6 +845,7 @@ static gboolean tvf_set_caps(GstBaseSink *bs, GstCaps *caps) {
             send_rect_msg(s);
             send_volume_msg(s);
             if (playing) send_state_msg(s);
+            send_segment_msg(s);
         }
         send_json(s, M_CAPS, caps_json(s, caps));
     }
@@ -846,6 +872,7 @@ static gboolean tvf_event(GstBaseSink *bs, GstEvent *ev) {
             gst_segment_copy_into(seg, &s->seg);
             s->have_seg = TRUE;
             g_mutex_unlock(&s->lock);
+            if (has_tvf(s)) send_segment_msg(s);
         }
         g_printerr("[tvfsink] %s segment start %" GST_TIME_FORMAT " stop %" GST_TIME_FORMAT " time %" GST_TIME_FORMAT
                    " base %" GST_TIME_FORMAT " rate %.2f\n",
@@ -912,6 +939,11 @@ static GstFlowReturn tvf_render(GstBaseSink *bs, GstBuffer *buf) {
     GstClockTime pts = GST_BUFFER_PTS(buf);
     gboolean key = !GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT);
     GstMapInfo m;
+    /* TVF also gets the video before the start of the segment (see tvf_start),
+     * but nothing after its end */
+    if (s->video && s->have_seg && GST_CLOCK_TIME_IS_VALID(pts) && GST_CLOCK_TIME_IS_VALID(s->seg.stop) &&
+        pts >= s->seg.stop)
+        return GST_FLOW_OK;
     if (!gst_buffer_map(buf, &m, GST_MAP_READ)) return GST_FLOW_ERROR;
     const guint8 *data = m.data;
     gsize n = m.size;
@@ -1012,6 +1044,11 @@ static gboolean tvf_start(GstBaseSink *bs) {
      * sets max-lateness 100 ms with QoS on video sinks) */
     gst_base_sink_set_max_lateness(bs, -1);
     gst_base_sink_set_qos_enabled(bs, FALSE);
+    /* ... and that includes the pictures before the start of the segment. After
+     * a seek the data begins at the key frame before the target; without it the
+     * decoder would have to wait for the next one, which may never come. Sound
+     * does not need any earlier data, so the base class cuts it at the start. */
+    if (s->video) gst_base_sink_set_drop_out_of_segment(bs, FALSE);
     s->count = s->bytes = s->keys = 0;
     s->first_pts = s->last_pts = GST_CLOCK_TIME_NONE;
     s->bad_logged = FALSE;

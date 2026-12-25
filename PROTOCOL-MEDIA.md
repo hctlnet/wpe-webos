@@ -30,6 +30,7 @@ media element's timeline), `INT64_MIN` = none.
 | 6 | STATE | `{"playing":true\|false}` - WebKit's pipeline goes to PLAYING / back to PAUSED |
 | 7 | RECT | `{"x","y","w","h"}` - video sink only: the video element in view pixels (tvf-web's view, 1280x720 for HbbTV) |
 | 8 | VOLUME | `{"volume":0.0-10.0,"mute":bool}` - audio sink only |
+| 9 | SEGMENT | `int64 start, double rate, uint32 epoch, uint32 0` - WebKit wants to play from `start` (stream time) at `rate` times the normal speed; sent after HELLO, after every FLUSH before the first DATA, and whenever it changes |
 
 ## TVF -> sink
 
@@ -37,7 +38,7 @@ media element's timeline), `INT64_MIN` = none.
 | --- | --- | --- |
 | 101 | WINDOW | `{"window":<bytes>}` - credit window of this stream (default until then: video 4 MB, audio 512 KB) |
 | 102 | ACK | `uint32 epoch, uint32 0, uint64 consumed` - bytes of DATA payload of this epoch that went into the decoder; the sink sends while `sent - consumed + size <= window` (or nothing is outstanding) |
-| 103 | POS | `int64` - stream time of the picture on screen (WebKit's currentTime); at the end the end of the last frame |
+| 103 | POS | `int64, uint32 epoch, uint32 0` - stream time of the picture on screen (WebKit's currentTime); once everything has been played, the end of the last frame. The sink ignores a report with an older epoch |
 | 104 | EOSDONE | `uint32 epoch` - the TV has played everything; the sink lets EOS through |
 | 105 | ERROR | text - the sink posts an element error (media element `error`) |
 
@@ -49,12 +50,29 @@ media element's timeline), `INT64_MIN` = none.
 * A session (HELLO key) is one TV pipeline with up to one video and one audio stream. TVF loads it
   once the streams that said HELLO have sent CAPS and data; a HELLO up to a moment later still makes
   it into the same load.
-* FLUSH: TVF drops the queued data of the old epoch and restarts the decoder at the first data of
-  the new one (seek). Positions refer to stream time, so a seek target arrives unchanged.
+* FLUSH: TVF drops the queued data of the old epoch and restarts the decoder with the data of the new
+  one (seek). Positions refer to stream time, so a seek target arrives unchanged.
+* A seek target usually lies between two key frames, and the video data begins at the key frame before
+  it. TVF gives the decoder everything from there on, but the first picture it shows is the one at the
+  `start` of the SEGMENT, and no position before it is ever reported. Sound begins at the target.
+* WebKit can flush one stream alone, for example when a page replaces buffered video with a better
+  quality. The other stream then continues in its epoch. TVF has to restart the decoder all the same, so
+  it keeps every unit until it has been shown and then feeds the kept ones again; their bytes are not
+  counted a second time in ACK.
+* A stream can end without any DATA, for example after a seek beyond the end of the sound or beyond
+  the last picture. TVF plays the streams that have data. If none has any, it answers EOSDONE at once.
 * STATE `playing` plays, `false` pauses the TV pipeline. With sync off in the sinks WebKit pushes
   ahead as far as the credit allows; the TV keeps the time and reports it with POS.
 * A sink's connection ending = its stream ends; when both are gone the session is over (TVF unloads
   the decoder and gives the picture back to live TV).
+* The first message of a connection is HELLO; TVF closes a connection that begins with anything else.
+
+## Versions
+
+The bundle released with TVF 1.0.0 (package version 1.261108.1649) has neither SEGMENT nor the epoch in POS.
+Both sides ignore message types they do not know, and a sink takes a POS of 8 bytes as before, so an older
+bundle works with a newer TVF and vice versa. Without SEGMENT, TVF starts at the first key frame of the
+data.
 
 ## EME
 
