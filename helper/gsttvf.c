@@ -867,6 +867,8 @@ static gboolean tvf_set_caps(GstBaseSink *bs, GstCaps *caps) {
     return TRUE;
 }
 
+static gboolean tvf_unlock(GstBaseSink *bs);
+
 static gboolean tvf_event(GstBaseSink *bs, GstEvent *ev) {
     GstTvfSink *s = (GstTvfSink *) bs;
     switch (GST_EVENT_TYPE(ev)) {
@@ -888,6 +890,12 @@ static gboolean tvf_event(GstBaseSink *bs, GstEvent *ev) {
     }
     case GST_EVENT_FLUSH_START:
         g_printerr("[tvfsink] %s flush start\n", kind(s));
+        if (has_tvf(s)) {
+            /* the sink prerolls again with the new data (see tvf_change_state);
+             * a render that is waiting has to let go of the preroll lock */
+            tvf_unlock(bs);
+            gst_base_sink_set_async_enabled(bs, TRUE);
+        }
         break;
     case GST_EVENT_FLUSH_STOP:
         g_printerr("[tvfsink] %s flush stop\n", kind(s));
@@ -1109,37 +1117,38 @@ static gboolean tvf_stop(GstBaseSink *bs) {
     return TRUE;
 }
 
-static gboolean tvf_unlock(GstBaseSink *bs);
-
 /* state for TVF: play/pause of the TV's pipeline follows WebKit's. With TVF
- * the picture is on the TV, so pausing needs no new buffer in the sink - and
- * waiting for one (async) can deadlock: the sink that has passed on
- * everything waits for data stuck in the demuxer behind the other stream,
- * whose sink sits paused. So PLAYING -> PAUSED is synchronous; async stays
- * for the first preroll, for flushes (WebKit's loading and seeked wait for
- * those) and for PAUSED -> PLAYING (data flows again then). */
+ * the picture is on the TV, so neither of them needs a new buffer in the sink -
+ * and waiting for one (async) can deadlock. When pausing, the sink that has
+ * passed on everything waits for data stuck in the demuxer behind the other
+ * stream, whose sink sits paused. When playing again, the TV may already have
+ * taken all the sound that the page has loaded: the page only loads more when
+ * the time moves on, and WebKit's time stands still until the state change is
+ * complete. So both are synchronous; only the first preroll and the one after a
+ * flush are asynchronous (WebKit's loading and seeked wait for those).
+ *
+ * set_async_enabled takes the preroll lock. It must not be called once the sink
+ * is playing: a render waiting for credit, or an EOS waiting for the end of the
+ * film, may hold the lock until then, and WebKit's main thread would stand still
+ * for just as long. That is why the next flush turns it on again (tvf_event). */
 static GstStateChangeReturn tvf_change_state(GstElement *e, GstStateChange t) {
     GstTvfSink *s = (GstTvfSink *) e;
     GstBaseSink *bs = GST_BASE_SINK(e);
-    gboolean play = t == GST_STATE_CHANGE_PAUSED_TO_PLAYING, pause = t == GST_STATE_CHANGE_PLAYING_TO_PAUSED && has_tvf(s);
+    gboolean tvf = has_tvf(s);
+    gboolean play = t == GST_STATE_CHANGE_PAUSED_TO_PLAYING, pause = t == GST_STATE_CHANGE_PLAYING_TO_PAUSED && tvf;
     if (play || pause) {
         g_mutex_lock(&s->lock);
         s->playing = play;
         g_mutex_unlock(&s->lock);
     }
-    if (play && has_tvf(s)) send_state_msg(s);
-    if (pause) {
-        /* set_async_enabled takes the preroll lock, which a render waiting
-         * for credit holds: wake it first (it goes into wait_preroll and lets
-         * go of the lock) */
-        tvf_unlock(bs);
-        gst_base_sink_set_async_enabled(bs, FALSE);
-    }
+    if (play && tvf) send_state_msg(s);
+    if (t == GST_STATE_CHANGE_READY_TO_PAUSED) gst_base_sink_set_async_enabled(bs, TRUE);
+    /* when pausing, wake a waiting render first: it goes into wait_preroll and
+     * lets go of the lock */
+    if (pause) tvf_unlock(bs);
+    if (tvf && (play || pause)) gst_base_sink_set_async_enabled(bs, FALSE);
     GstStateChangeReturn r = GST_ELEMENT_CLASS(gst_tvf_sink_parent_class)->change_state(e, t);
-    if (pause) {
-        gst_base_sink_set_async_enabled(bs, TRUE);
-        send_state_msg(s);
-    }
+    if (pause) send_state_msg(s);
     return r;
 }
 

@@ -22,7 +22,7 @@ the Debian bundle (results below).
 | `scripts/build-gst-tvf.sh`, `../helper/gsttvf.c` | the TVF GStreamer sinks of the media build (below) into `stage-gst/` |
 | `scripts/bundle-sdk.py` | bundle: everything except glibc, EGL/GLES and Wayland, which come from the TV; `--media`: the media build plus GStreamer plugins. Stops if something was not built from the sources in `sources.lock` |
 | `wsl/` | building on a faster machine in the LAN (WSL2 + Docker): `pack.sh full\|update` packs, serves and receives the bundle back (below) |
-| `tests/mse/` | offline checks of the media build under qemu: MSE (dash.js), protected content, a looping video. These and the checks in `tests/{pointer,mixed,eme}/` end with an error when something expected is missing (`tests/expect.sh`) |
+| `tests/mse/` | offline checks of the media build under qemu: MSE (dash.js), protected content, a looping video, going on after a pause. These and the checks in `tests/{pointer,mixed,eme}/` end with an error when something expected is missing (`tests/expect.sh`) |
 | `compat/glibc-compat.h` | force-included: constants the SDK's glibc 2.12 / Linux 3.10 headers lack |
 | `patches/webkit/` | WebKit patches (below) |
 | `probe/eglprobe2.c` | offscreen Mali EGL test in a child process |
@@ -330,11 +330,14 @@ to the TV's hardware decoder; the video plane shows through the compositor's hol
   never drop (WebKit sets `max-lateness` 100 ms with QoS on video sinks). With TVF (`TVF_MEDIA_SOCK`)
   they send the access units with their stream time to TVF's media server (`../PROTOCOL-MEDIA.md`):
   sync off, backpressure only through credit (they wait on a condition, never on the socket), the
-  position query answered from the TV, EOS held until the TV has shown the last frame. PLAYING ->
-  PAUSED is synchronous then: the TV holds the picture, and waiting for a new buffer deadlocked when
-  one sink had passed on everything and its next data sat in the demuxer behind the paused other
-  stream (a render waiting for credit is woken first: `set_async_enabled` takes the preroll lock it
-  holds; waiting itself uses `wait_preroll`, which counts as prerolled). Without TVF
+  position query answered from the TV, EOS held until the TV has shown the last frame. Pausing and
+  going on are synchronous then: the TV holds the picture, so neither needs a new buffer, and waiting
+  for one deadlocked. When pausing, one sink had passed on everything and its next data sat in the
+  demuxer behind the paused other stream. When going on, the TV may already have taken everything the
+  page has loaded, and a page that only loads more once the time moves on never sends any more. Only
+  the first preroll and the one after a flush are asynchronous (a render waiting for credit is woken
+  before that is switched: `set_async_enabled` takes the preroll lock it holds; waiting itself uses
+  `wait_preroll`, which counts as prerolled). Check: `tests/mse/run-resume.sh`. Without TVF
   they only log (`TVF_SINK_LOG=all`) and dump (`TVF_SINK_DUMP=<dir>`, one file per start).
 * `tvf-web --media` switches media on (without it WebKit creates `<video>` as an unknown element),
   together with MSE and the EME API; autoplay with sound is allowed (website policy), otherwise WebKit

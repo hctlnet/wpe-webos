@@ -1,0 +1,58 @@
+<!doctype html><html><head><meta charset="utf-8"><title>resume</title></head>
+<body style="margin:0;background:#203040">
+<video id="v" style="position:absolute;left:100px;top:100px;width:640px;height:360px" muted></video>
+<script>
+// A page that loads only little ahead: the next two seconds follow when less than three are left.
+// The decoder has taken everything by the time the pause is over, and the page brings nothing new
+// before the time moves on. So the video has to go on without waiting for more data.
+function log(m) { console.log('[resume] ' + m); }
+var v = document.getElementById('v'), ms = new MediaSource(), LAST = 5, next = 1, busy = false, paused = 0, resumed = 0, from = 0;
+var tracks = [{ id: 0, type: 'video/mp4; codecs="avc1.64001f"' }, { id: 1, type: 'audio/mp4; codecs="mp4a.40.2"' }];
+['playing', 'pause', 'waiting', 'ended', 'error'].forEach(function (n) {
+  v.addEventListener(n, function () { log('event ' + n + ' t=' + v.currentTime.toFixed(2)); });
+});
+function append(t, name) {
+  return fetch('dash/' + name).then(function (r) { return r.arrayBuffer(); }).then(function (data) {
+    return new Promise(function (done) {
+      t.buffer.addEventListener('updateend', done, { once: true });
+      t.buffer.appendBuffer(data);
+    });
+  });
+}
+function load() {
+  var end = v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0;
+  if (busy || next > LAST || end - v.currentTime >= 3) return;
+  busy = true;
+  Promise.all(tracks.map(function (t) { return append(t, 'seg-' + t.id + '-' + next + '.m4s'); })).then(function () {
+    log('segment ' + next + ' loaded at t=' + v.currentTime.toFixed(2));
+    busy = false;
+    if (next++ === LAST) ms.endOfStream();
+  });
+}
+ms.addEventListener('sourceopen', function () {
+  tracks.forEach(function (t) { t.buffer = ms.addSourceBuffer(t.type); });
+  Promise.all(tracks.map(function (t) { return append(t, 'init-' + t.id + '.m4s'); })).then(function () {
+    setInterval(load, 100);
+    v.play();
+  });
+});
+setInterval(function () {
+  var now = performance.now();
+  if (!paused && v.currentTime >= 4) { paused = now; v.pause(); }
+  if (paused && !resumed && now - paused > 3000) {
+    resumed = now;
+    log('play again at t=' + v.currentTime.toFixed(2) + ', loaded up to ' + v.buffered.end(v.buffered.length - 1).toFixed(2));
+    from = v.currentTime;
+    v.play();
+  }
+  if (resumed > 0 && v.currentTime > from + 0.1) {
+    log('the time moves on after ' + Math.round(now - resumed) + ' ms');
+    resumed = -1;
+  }
+  if (resumed > 0 && now - resumed > 10000) {
+    log('the time stands still');
+    resumed = -1;
+  }
+}, 20);
+v.src = URL.createObjectURL(ms);
+</script></body></html>
