@@ -27,6 +27,12 @@
  * TV keeps the time. Without TVF the sinks only log and pace on the
  * pipeline clock (offline checks under qemu).
  *
+ * Threads: caps, events and buffers arrive in the stream's thread, WebKit's
+ * compositor sets the rectangle, volume and mute come from its main thread,
+ * and the reader receives TVF's messages. "lock" protects everything that they
+ * share, and "wlock" makes sure that messages go out one at a time. Where both
+ * are needed, "wlock" is taken first.
+ *
  * TVF_SINK_LOG=all logs every buffer (default: the first 30 per sink, then
  * key frames and every 200th; with TVF only the first 3). TVF_SINK_DUMP=<dir>
  * writes the converted streams to <dir>/tvf-<kind>-<n>.<ext>, one file per
@@ -85,20 +91,21 @@ typedef struct {
     GArray *subs;      /* subsamples of the current sample (clear, encrypted) */
     GByteArray *pre;   /* DATA head + crypto block */
     guint64 crypted;
-    gchar *rectangle;
-    gdouble volume;
-    gboolean mute;
     FILE *dump;
     guint64 count, bytes, keys;
     GstClockTime first_pts, last_pts;
-    GstSegment seg;
-    gboolean have_seg;
     /* TVF */
-    int fd; /* -1 = no TVF (log only) */
+    gint tvf; /* atomic: this sink works for TVF (FALSE = log only) */
+    int fd;   /* written under wlock, -1 = none */
     GThread *reader;
     GMutex wlock; /* one message at a time on the socket */
     GMutex lock;  /* everything below */
     GCond cond;
+    gchar *rectangle;
+    gdouble volume;
+    gboolean mute, playing;
+    GstSegment seg; /* written by the stream's thread, which reads it without the lock */
+    gboolean have_seg;
     gboolean hello_sent, dead, unlocked, eos_done;
     guint32 epoch;
     guint64 sent, consumed, window;
@@ -116,7 +123,7 @@ enum { PROP_0, PROP_RECTANGLE, PROP_VOLUME, PROP_MUTE };
 GType gst_tvf_sink_get_type(void);
 G_DEFINE_TYPE(GstTvfSink, gst_tvf_sink, GST_TYPE_BASE_SINK)
 
-static int g_log_all = -1;
+static gboolean g_log_all; /* TVF_SINK_LOG=all */
 static const guint8 start_code[4] = {0, 0, 0, 1};
 
 static const char *kind(GstTvfSink *s) { return s->video ? "video" : "audio"; }
@@ -512,19 +519,25 @@ static gboolean send_all(int fd, struct iovec *iov, int n) {
     return TRUE;
 }
 
-static gboolean send_msg(GstTvfSink *s, guint32 type, const void *a, gsize an, const void *b, gsize bn) {
+static gboolean has_tvf(GstTvfSink *s) { return g_atomic_int_get(&s->tvf); }
+
+/* with wlock held */
+static gboolean send_locked(GstTvfSink *s, guint32 type, const void *a, gsize an, const void *b, gsize bn) {
     if (s->fd < 0) return FALSE;
     MsgHead h = {type, (guint32) (an + bn)};
     struct iovec iov[3] = {{&h, sizeof(h)}, {(void *) a, an}, {(void *) b, bn}};
+    if (send_all(s->fd, iov, 3)) return TRUE;
+    g_mutex_lock(&s->lock);
+    s->dead = TRUE;
+    g_cond_broadcast(&s->cond);
+    g_mutex_unlock(&s->lock);
+    return FALSE;
+}
+
+static gboolean send_msg(GstTvfSink *s, guint32 type, const void *a, gsize an, const void *b, gsize bn) {
     g_mutex_lock(&s->wlock);
-    gboolean ok = send_all(s->fd, iov, 3);
+    gboolean ok = send_locked(s, type, a, an, b, bn);
     g_mutex_unlock(&s->wlock);
-    if (!ok) {
-        g_mutex_lock(&s->lock);
-        s->dead = TRUE;
-        g_cond_broadcast(&s->cond);
-        g_mutex_unlock(&s->lock);
-    }
     return ok;
 }
 
@@ -630,7 +643,11 @@ static GString *caps_json(GstTvfSink *s, GstCaps *caps) {
     GString *j = g_string_new("{\"codec\":");
     json_str(j, codec);
     if (w > 0) g_string_append_printf(j, ",\"width\":%d,\"height\":%d", w, h);
-    if (fn > 0 && fd > 0) g_string_append_printf(j, ",\"fps\":%.3f", (double) fn / fd);
+    if (fn > 0 && fd > 0) {
+        /* always with a decimal point, whatever the locale */
+        gchar v[G_ASCII_DTOSTR_BUF_SIZE];
+        g_string_append_printf(j, ",\"fps\":%s", g_ascii_formatd(v, sizeof(v), "%.3f", (double) fn / fd));
+    }
     if (s->adts) { /* raw AAC turned into ADTS: the values of the ADTS header */
         rate = (int) aac_rates[s->adts_sfi];
         if (!ch) ch = s->adts_ch == 7 ? 8 : s->adts_ch;
@@ -702,19 +719,51 @@ static gint64 stream_time(GstTvfSink *s, GstClockTime t) {
 /* GstBaseSink                                                         */
 /* ------------------------------------------------------------------ */
 
+/* Rectangle, volume and state can change at any time, even while the stream's
+ * thread is announcing the sink (HELLO). Each value is read after taking
+ * "wlock", so the last message always carries the latest one. Nothing is sent
+ * before HELLO; the values follow right after it. */
 static void send_rect_msg(GstTvfSink *s) {
     int x, y, w, h;
-    if (!s->hello_sent || !s->video || !s->rectangle || sscanf(s->rectangle, "%d,%d,%d,%d", &x, &y, &w, &h) != 4) return;
-    GString *j = g_string_new(NULL);
-    g_string_printf(j, "{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d}", x, y, w, h);
-    send_json(s, M_RECT, j);
+    gchar j[96];
+    if (!s->video) return;
+    g_mutex_lock(&s->wlock);
+    g_mutex_lock(&s->lock);
+    gboolean ok = s->hello_sent && s->rectangle && sscanf(s->rectangle, "%d,%d,%d,%d", &x, &y, &w, &h) == 4;
+    g_mutex_unlock(&s->lock);
+    if (ok) {
+        int n = g_snprintf(j, sizeof(j), "{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d}", x, y, w, h);
+        send_locked(s, M_RECT, j, (gsize) n, NULL, 0);
+    }
+    g_mutex_unlock(&s->wlock);
 }
 
 static void send_volume_msg(GstTvfSink *s) {
-    if (!s->hello_sent || s->video) return;
-    GString *j = g_string_new(NULL);
-    g_string_printf(j, "{\"volume\":%.3f,\"mute\":%s}", s->volume, s->mute ? "true" : "false");
-    send_json(s, M_VOLUME, j);
+    gchar j[96], v[G_ASCII_DTOSTR_BUF_SIZE];
+    if (s->video) return;
+    g_mutex_lock(&s->wlock);
+    g_mutex_lock(&s->lock);
+    gboolean ok = s->hello_sent, mute = s->mute;
+    gdouble volume = s->volume;
+    g_mutex_unlock(&s->lock);
+    if (ok) {
+        int n = g_snprintf(j, sizeof(j), "{\"volume\":%s,\"mute\":%s}", g_ascii_formatd(v, sizeof(v), "%.3f", volume),
+                           mute ? "true" : "false");
+        send_locked(s, M_VOLUME, j, (gsize) n, NULL, 0);
+    }
+    g_mutex_unlock(&s->wlock);
+}
+
+static void send_state_msg(GstTvfSink *s) {
+    g_mutex_lock(&s->wlock);
+    g_mutex_lock(&s->lock);
+    gboolean ok = s->hello_sent, playing = s->playing;
+    g_mutex_unlock(&s->lock);
+    if (ok) {
+        const char *j = playing ? "{\"playing\":true}" : "{\"playing\":false}";
+        send_locked(s, M_STATE, j, strlen(j), NULL, 0);
+    }
+    g_mutex_unlock(&s->wlock);
 }
 
 static gboolean tvf_set_caps(GstBaseSink *bs, GstCaps *caps) {
@@ -754,7 +803,7 @@ static gboolean tvf_set_caps(GstBaseSink *bs, GstCaps *caps) {
         g_printerr("[tvfsink] %s -> ADTS (Profil %d, Ratenindex %d, Kanaele %d)\n", kind(s), s->adts_profile,
                    s->adts_sfi, s->adts_ch);
     }
-    if (s->fd >= 0) {
+    if (has_tvf(s)) {
         /* HELLO only now: at start the sinks still hang in playsink's chain
          * bins, with caps both are in the pipeline (one session at TVF) */
         if (!s->hello_sent) {
@@ -764,9 +813,13 @@ static gboolean tvf_set_caps(GstBaseSink *bs, GstCaps *caps) {
             g_string_append_printf(j, ",\"stream\":\"%s\"}", kind(s));
             g_free(key);
             send_json(s, M_HELLO, j);
+            g_mutex_lock(&s->lock);
             s->hello_sent = TRUE;
+            gboolean playing = s->playing;
+            g_mutex_unlock(&s->lock);
             send_rect_msg(s);
             send_volume_msg(s);
+            if (playing) send_state_msg(s);
         }
         send_json(s, M_CAPS, caps_json(s, caps));
     }
@@ -789,8 +842,10 @@ static gboolean tvf_event(GstBaseSink *bs, GstEvent *ev) {
         const GstSegment *seg;
         gst_event_parse_segment(ev, &seg);
         if (seg->format == GST_FORMAT_TIME) {
+            g_mutex_lock(&s->lock);
             gst_segment_copy_into(seg, &s->seg);
             s->have_seg = TRUE;
+            g_mutex_unlock(&s->lock);
         }
         g_printerr("[tvfsink] %s segment start %" GST_TIME_FORMAT " stop %" GST_TIME_FORMAT " time %" GST_TIME_FORMAT
                    " base %" GST_TIME_FORMAT " rate %.2f\n",
@@ -803,15 +858,18 @@ static gboolean tvf_event(GstBaseSink *bs, GstEvent *ev) {
         break;
     case GST_EVENT_FLUSH_STOP:
         g_printerr("[tvfsink] %s flush stop\n", kind(s));
-        if (s->fd >= 0) {
-            /* new epoch: TVF drops what it has of the old one; credit starts over */
+        if (has_tvf(s)) {
+            /* new epoch: TVF drops what it has of the old one; credit starts
+             * over. Before HELLO there is nothing to drop, and TVF expects
+             * HELLO first */
             g_mutex_lock(&s->lock);
-            guint32 epoch = ++s->epoch;
+            gboolean hello = s->hello_sent;
+            guint32 epoch = hello ? ++s->epoch : s->epoch;
             s->sent = s->consumed = 0;
             s->eos_done = FALSE;
             s->pos = -1;
             g_mutex_unlock(&s->lock);
-            send_msg(s, M_FLUSH, &epoch, sizeof(epoch), NULL, 0);
+            if (hello) send_msg(s, M_FLUSH, &epoch, sizeof(epoch), NULL, 0);
         }
         break;
     case GST_EVENT_EOS:
@@ -832,11 +890,13 @@ static gboolean tvf_event(GstBaseSink *bs, GstEvent *ev) {
     return GST_BASE_SINK_CLASS(gst_tvf_sink_parent_class)->event(bs, ev);
 }
 
-/* EOS: posted only when the TV has played everything (TVF's EOSDONE) */
+/* EOS: posted only when the TV has played everything (TVF's EOSDONE). A
+ * stream that ends before its first caps has never been announced to TVF and
+ * has nothing to play. */
 static GstFlowReturn tvf_wait_event(GstBaseSink *bs, GstEvent *ev) {
     GstTvfSink *s = (GstTvfSink *) bs;
     GstFlowReturn r = GST_BASE_SINK_CLASS(gst_tvf_sink_parent_class)->wait_event(bs, ev);
-    if (r != GST_FLOW_OK || GST_EVENT_TYPE(ev) != GST_EVENT_EOS || s->fd < 0) return r;
+    if (r != GST_FLOW_OK || GST_EVENT_TYPE(ev) != GST_EVENT_EOS || !has_tvf(s) || !s->hello_sent) return r;
     g_mutex_lock(&s->lock);
     guint32 epoch = s->epoch;
     s->eos_done = FALSE;
@@ -886,8 +946,7 @@ static GstFlowReturn tvf_render(GstBaseSink *bs, GstBuffer *buf) {
         fwrite(data, 1, n, s->dump);
         fflush(s->dump);
     }
-    if (g_log_all < 0) g_log_all = g_strcmp0(g_getenv("TVF_SINK_LOG"), "all") == 0;
-    gboolean log = g_log_all || (s->fd >= 0 ? s->count <= 3
+    gboolean log = g_log_all || (has_tvf(s) ? s->count <= 3
                                             : s->count <= 30 || (s->video && key) || s->count % 200 == 0);
     if (log) {
         char extra[96] = "";
@@ -904,7 +963,7 @@ static GstFlowReturn tvf_render(GstBaseSink *bs, GstBuffer *buf) {
                    GST_TIME_ARGS(GST_BUFFER_DURATION(buf)), n, key ? " key" : "", extra);
     }
     GstFlowReturn r = GST_FLOW_OK;
-    if (s->fd >= 0) {
+    if (has_tvf(s)) {
         r = wait_until(s, has_credit, n);
         if (r == GST_FLOW_OK) {
             DataHead d;
@@ -956,25 +1015,31 @@ static gboolean tvf_start(GstBaseSink *bs) {
     s->count = s->bytes = s->keys = 0;
     s->first_pts = s->last_pts = GST_CLOCK_TIME_NONE;
     s->bad_logged = FALSE;
-    s->have_seg = FALSE;
+    g_mutex_lock(&s->lock);
+    s->have_seg = s->playing = FALSE;
     s->hello_sent = s->dead = s->unlocked = s->eos_done = FALSE;
     s->epoch = 0;
     s->sent = s->consumed = 0;
     s->window = s->video ? 4u << 20 : 512u << 10; /* until TVF sends its own */
     s->pos = -1;
+    g_mutex_unlock(&s->lock);
     const char *sock = g_getenv("TVF_MEDIA_SOCK");
     if (sock && *sock) {
-        s->fd = tvf_connect(sock);
-        if (s->fd < 0) {
+        int fd = tvf_connect(sock);
+        if (fd < 0) {
             g_printerr("[tvfsink] %s TVF nicht erreichbar (%s): %s - nur Mitschrift\n", kind(s), sock,
                        g_strerror(errno));
         } else {
             /* the TV keeps the time */
             gst_base_sink_set_sync(bs, FALSE);
+            g_mutex_lock(&s->wlock);
+            s->fd = fd;
+            g_mutex_unlock(&s->wlock);
+            g_atomic_int_set(&s->tvf, TRUE);
             s->reader = g_thread_new("tvfsink", reader_main, s);
         }
     }
-    g_printerr("[tvfsink] %s start%s\n", kind(s), s->fd >= 0 ? " (an TVF)" : "");
+    g_printerr("[tvfsink] %s start%s\n", kind(s), has_tvf(s) ? " (an TVF)" : "");
     return TRUE;
 }
 
@@ -982,12 +1047,17 @@ static gboolean tvf_stop(GstBaseSink *bs) {
     GstTvfSink *s = (GstTvfSink *) bs;
     g_printerr("[tvfsink] %s stop nach %" G_GUINT64_FORMAT " Puffern, %" G_GUINT64_FORMAT " Bytes\n", kind(s), s->count,
                s->bytes);
-    if (s->fd >= 0) {
+    if (has_tvf(s)) {
+        g_atomic_int_set(&s->tvf, FALSE);
+        /* wakes the reader and whoever is writing; the descriptor is only
+         * closed when nobody can be using it any more */
         shutdown(s->fd, SHUT_RDWR);
         if (s->reader) g_thread_join(s->reader);
         s->reader = NULL;
+        g_mutex_lock(&s->wlock);
         close(s->fd);
         s->fd = -1;
+        g_mutex_unlock(&s->wlock);
     }
     if (s->dump) {
         fclose(s->dump);
@@ -1008,8 +1078,13 @@ static gboolean tvf_unlock(GstBaseSink *bs);
 static GstStateChangeReturn tvf_change_state(GstElement *e, GstStateChange t) {
     GstTvfSink *s = (GstTvfSink *) e;
     GstBaseSink *bs = GST_BASE_SINK(e);
-    gboolean pause = t == GST_STATE_CHANGE_PLAYING_TO_PAUSED && s->fd >= 0;
-    if (t == GST_STATE_CHANGE_PAUSED_TO_PLAYING && s->fd >= 0) send_msg(s, M_STATE, "{\"playing\":true}", 16, NULL, 0);
+    gboolean play = t == GST_STATE_CHANGE_PAUSED_TO_PLAYING, pause = t == GST_STATE_CHANGE_PLAYING_TO_PAUSED && has_tvf(s);
+    if (play || pause) {
+        g_mutex_lock(&s->lock);
+        s->playing = play;
+        g_mutex_unlock(&s->lock);
+    }
+    if (play && has_tvf(s)) send_state_msg(s);
     if (pause) {
         /* set_async_enabled takes the preroll lock, which a render waiting
          * for credit holds: wake it first (it goes into wait_preroll and lets
@@ -1020,7 +1095,7 @@ static GstStateChangeReturn tvf_change_state(GstElement *e, GstStateChange t) {
     GstStateChangeReturn r = GST_ELEMENT_CLASS(gst_tvf_sink_parent_class)->change_state(e, t);
     if (pause) {
         gst_base_sink_set_async_enabled(bs, TRUE);
-        send_msg(s, M_STATE, "{\"playing\":false}", 17, NULL, 0);
+        send_state_msg(s);
     }
     return r;
 }
@@ -1029,13 +1104,12 @@ static GstStateChangeReturn tvf_change_state(GstElement *e, GstStateChange t) {
  * report the start of the segment */
 static gboolean tvf_query(GstElement *e, GstQuery *q) {
     GstTvfSink *s = (GstTvfSink *) e;
-    if (GST_QUERY_TYPE(q) == GST_QUERY_POSITION && s->fd >= 0) {
+    if (GST_QUERY_TYPE(q) == GST_QUERY_POSITION && has_tvf(s)) {
         GstFormat f;
         gst_query_parse_position(q, &f, NULL);
         g_mutex_lock(&s->lock);
-        gint64 p = s->pos;
+        gint64 p = s->pos < 0 && s->have_seg ? (gint64) s->seg.time : s->pos;
         g_mutex_unlock(&s->lock);
-        if (p < 0 && s->have_seg) p = (gint64) s->seg.time;
         if (f == GST_FORMAT_TIME && p >= 0) {
             gst_query_set_position(q, GST_FORMAT_TIME, p);
             return TRUE;
@@ -1049,18 +1123,27 @@ static void tvf_set_property(GObject *o, guint id, const GValue *v, GParamSpec *
     if (id == PROP_RECTANGLE) {
         /* WebKit sets it again on every repaint of the video (~10/s): only changes go on */
         const char *r = g_value_get_string(v);
-        if (!g_strcmp0(r, s->rectangle)) return;
-        g_free(s->rectangle);
-        s->rectangle = g_strdup(r);
-        g_printerr("[tvfsink] %s rectangle %s\n", kind(s), s->rectangle ? s->rectangle : "-");
+        g_mutex_lock(&s->lock);
+        gboolean changed = g_strcmp0(r, s->rectangle) != 0;
+        if (changed) {
+            g_free(s->rectangle);
+            s->rectangle = g_strdup(r);
+        }
+        g_mutex_unlock(&s->lock);
+        if (!changed) return;
+        g_printerr("[tvfsink] %s rectangle %s\n", kind(s), r ? r : "-");
         send_rect_msg(s);
     } else if (id == PROP_VOLUME) {
+        g_mutex_lock(&s->lock);
         s->volume = g_value_get_double(v);
-        g_printerr("[tvfsink] %s volume %.2f\n", kind(s), s->volume);
+        g_mutex_unlock(&s->lock);
+        g_printerr("[tvfsink] %s volume %.2f\n", kind(s), g_value_get_double(v));
         send_volume_msg(s);
     } else if (id == PROP_MUTE) {
+        g_mutex_lock(&s->lock);
         s->mute = g_value_get_boolean(v);
-        g_printerr("[tvfsink] %s mute %d\n", kind(s), s->mute);
+        g_mutex_unlock(&s->lock);
+        g_printerr("[tvfsink] %s mute %d\n", kind(s), g_value_get_boolean(v));
         send_volume_msg(s);
     } else {
         G_OBJECT_WARN_INVALID_PROPERTY_ID(o, id, ps);
@@ -1069,10 +1152,12 @@ static void tvf_set_property(GObject *o, guint id, const GValue *v, GParamSpec *
 
 static void tvf_get_property(GObject *o, guint id, GValue *v, GParamSpec *ps) {
     GstTvfSink *s = (GstTvfSink *) o;
+    g_mutex_lock(&s->lock);
     if (id == PROP_RECTANGLE) g_value_set_string(v, s->rectangle);
     else if (id == PROP_VOLUME) g_value_set_double(v, s->volume);
     else if (id == PROP_MUTE) g_value_set_boolean(v, s->mute);
     else G_OBJECT_WARN_INVALID_PROPERTY_ID(o, id, ps);
+    g_mutex_unlock(&s->lock);
 }
 
 static void tvf_finalize(GObject *o) {
@@ -1095,6 +1180,7 @@ static void gst_tvf_sink_class_init(GstTvfSinkClass *k) {
     GObjectClass *oc = G_OBJECT_CLASS(k);
     GstElementClass *ec = GST_ELEMENT_CLASS(k);
     GstBaseSinkClass *bc = GST_BASE_SINK_CLASS(k);
+    g_log_all = g_strcmp0(g_getenv("TVF_SINK_LOG"), "all") == 0;
     oc->set_property = tvf_set_property;
     oc->get_property = tvf_get_property;
     oc->finalize = tvf_finalize;
