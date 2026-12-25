@@ -8,7 +8,8 @@
 # Two servers have the file, one after the other: "ranges" knows byte ranges, as most servers
 # do, "whole" (Python's own) answers every request with the whole file (patch 0012).
 # Expected with both: three rounds that end at 3.9 s or later of 4 s (in the emulator the page
-# may read the position a little too early), and "event ended" after the fourth.
+# may read the position a little too early), "event ended" after the fourth, then "back at 1 s after the
+# end, still paused" (patch 0016) and "ended again".
 set -e
 H=$(cd "$(dirname "$0")/../.." && pwd)
 T=$H/tests/mse
@@ -39,5 +40,10 @@ for server in ranges whole; do
     cp "$C/mse.log" "$C/loop-$server.log"
     grep '^\[console\]' "$C/mse.log" | sed 's/^\[console\] log //' | head -40
     grep -q 'round 3 ended' "$C/mse.log" && grep -q 'event ended' "$C/mse.log" || bad=1
+    grep -q 'back at 1 s after the end' "$C/mse.log" && grep -q 'ended again' "$C/mse.log" || bad=2
 done
-[ $bad = 0 ] && echo "all rounds played" || { echo "WRONG: a loop stopped"; exit 1; }
+case $bad in
+    0) echo "all rounds played" ;;
+    1) echo "WRONG: a loop stopped"; exit 1 ;;
+    *) echo "WRONG: the seek after the end did not arrive"; exit 1 ;;
+esac

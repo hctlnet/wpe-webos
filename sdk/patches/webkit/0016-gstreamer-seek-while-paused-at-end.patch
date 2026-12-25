@@ -1,0 +1,14 @@
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -782,7 +782,10 @@
+     m_isSeeking = true;
+     m_seekTarget = target;
+ 
+-    if (getStateResult == GST_STATE_CHANGE_ASYNC || state < GST_STATE_PAUSED || m_isEndReached) {
++    // A pipeline that stays in PAUSED at the end (see didEnd()) can be seeked right away. Asking it for PAUSED
++    // once more changes nothing, so that no state change would come to commit the seek before the next play().
++    bool isPausedAtEnd = m_isEndReached && getStateResult == GST_STATE_CHANGE_SUCCESS && state == GST_STATE_PAUSED;
++    if (getStateResult == GST_STATE_CHANGE_ASYNC || state < GST_STATE_PAUSED || (m_isEndReached && !isPausedAtEnd)) {
+         m_isSeekPending = true;
+         if (m_isEndReached && (!player->isLooping() || !isSeamlessSeekingEnabled())) {
+             GST_DEBUG_OBJECT(pipeline(), "[Seek] reset pipeline");

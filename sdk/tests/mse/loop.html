@@ -4,15 +4,27 @@
 <script>
 // A file with the loop attribute (patch 0009, supportsSeamlessLooping): every round has to be
 // played to its very end before the next one begins. After three rounds the page takes the
-// attribute away, and the video must end like any other.
+// attribute away, and the video must end like any other. Then the page goes back to 1 s without
+// starting the video again (patch 0016), and only plays the rest once it has got there.
 function log(m) { console.log('[loop] ' + m); }
-var v = document.getElementById('v'), rounds = 0, last = 0, highest = 0, began = 0;
+var v = document.getElementById('v'), rounds = 0, last = 0, highest = 0, began = 0, back = 0;
 ['loadedmetadata', 'playing', 'pause', 'waiting', 'seeking', 'seeked', 'ended', 'error', 'stalled'].forEach(function (n) {
   v.addEventListener(n, function () {
     log('event ' + n + ' t=' + v.currentTime.toFixed(2) + (n === 'error' && v.error ? ' code ' + v.error.code + ' ' + v.error.message : ''));
   });
 });
 v.addEventListener('playing', function () { if (!began) began = performance.now(); });
+v.addEventListener('ended', function () {
+  if (back) { log('ended again'); return; }
+  back = performance.now();
+  v.autoplay = false; // it would start the video again by itself
+  setTimeout(function () { v.currentTime = 1; }, 300);
+});
+v.addEventListener('seeked', function () {
+  if (!back || v.currentTime !== 1 || !v.paused) return;
+  log('back at 1 s after the end, still paused');
+  v.play();
+});
 setInterval(function () {
   var t = v.currentTime;
   if (t < last - 1) {

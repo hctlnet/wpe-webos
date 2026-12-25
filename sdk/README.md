@@ -174,6 +174,10 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
   blocked scripts and fetches from `http://127.0.0.1` on https pages - TVF's relay serves dash.js
   for the OIPF replacement there. Mixed Content Level 2 and Chromium do the same; other `http://`
   hosts stay blocked. Check: `tests/mixed/run-qemu.sh` (https page with an own CA under qemu).
+* `0016-gstreamer-seek-while-paused-at-end.patch` - when a video has ended, our pipeline stays in PAUSED
+  so that the TV keeps its last picture. WebKit put off a seek in that state until the pipeline
+  reached PAUSED, which it already had: a page that went back after the end without calling `play()`
+  waited for `seeked` in vain. Now such a seek is carried out at once. Check: `tests/mse/run-loop.sh`.
 
 `tvf-web` itself: `TVF_WEB_CPU=1` = Skia CPU painting (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`), still GPU
 composition; `WEBKIT_USE_SKIA_FOR_COMPOSITION=0` = WebKit's TextureMapper compositor instead of Skia.
