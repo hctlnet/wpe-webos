@@ -247,13 +247,17 @@ static void on_event(uint32_t type, rd *r) {
         const uint8_t *msg = get_bytes(r, &ml);
         s->activity = 1;
         pthread_mutex_unlock(&G.lock);
-        if (!r->bad && cb.process_challenge_callback) {
+        if (!r->bad && !ml) {
+            /* with the prefix, WebKit would take it for a real message, and the
+             * page would send an empty request to its licence server */
+            lg("%s: empty message (type %u) dropped", s->sid, mtype);
+        } else if (!r->bad && cb.process_challenge_callback) {
             /* WebKit: "<type>:Type:" in front tells it the message type */
-            size_t n = ml + 7;
+            size_t n = (size_t) ml + 7;
             if (n > 0xffff) {
                 lg("%s: Nachricht zu gross (%u Bytes)", s->sid, ml);
             } else {
-                uint8_t *b = malloc(n);
+                uint8_t *b = malloc(n + 1); /* snprintf ends its text with a 0 */
                 char url0[512];
                 snprintf(url0, sizeof(url0), "%.*s", (int) ul, url ? (const char *) url : "");
                 if (b) {
