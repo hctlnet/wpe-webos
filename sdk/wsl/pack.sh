@@ -3,7 +3,8 @@
 # Build on a faster machine (WSL2 + Docker, e.g. a Windows PC in the LAN): packs what the build
 # needs, serves it in the LAN with a random token and receives the bundle back.
 #   sh wsl/pack.sh full     first time: work tree with sources and sysroot, webOS SDK, build image
-#   sh wsl/pack.sh update   later: the repo's files (incl. uncommitted changes) and stage-gst
+#   sh wsl/pack.sh update   later: the repo's files (incl. uncommitted changes); sources and
+#                           dependencies that have changed are fetched and built over there
 # Prints the one command for the build machine (in WSL), then serves until Ctrl-C. Bundle and
 # logs arrive in out/wsl/upload. WSL_HOST_IP / WSL_PORT override address and port; the SDK is
 # taken from WEBOS_SDK_HOST (default /opt/webos-sdk/...). The TV libraries (fromtv/) and the
@@ -29,12 +30,13 @@ cp "$O/top/LIESMICH.md" "$O/serve/"
 # work tree: the repo's files (tracked and new ones, not the ignored build output) ...
 cd "$R"
 git ls-files -co --exclude-standard | while read -r f; do [ -e "$f" ] && echo "$f"; done > "$O/files.txt"
-echo sdk/stage-gst >> "$O/files.txt"
 if [ "$MODE" = full ]; then
+    sh "$S/scripts/fetch-sources.sh"
     # ... plus what the build needs from outside the repo: sources (not the unpacked WebKit tree,
     # mkpatch.sh's reference - tar -xf src/wpewebkit-*.tar.xz -C src), sysroot with the built
     # dependencies, TV libraries, patchwork, build markers, tvf-web, data files for bundle-sdk.py
-    { ls -d sdk/src/* | grep -v '/wpewebkit-[0-9.]*$'
+    { awk 'NF == 4 && !/^#/ { print "sdk/src/" $1 "-" $2 ".tar." }' sdk/sources.lock |
+          while read -r f; do ls "$f"*; done
       echo sdk/sysroot; echo sdk/fromtv; echo sdk/patchwork; echo sdk/build/helper/tvf-web
       ls -d sdk/build/*.done
       echo out/tvf-web-armhf/etc; echo out/tvf-web-armhf/share/fonts; echo out/tvf-web-armhf/share/X11

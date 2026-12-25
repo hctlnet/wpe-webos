@@ -9,7 +9,7 @@
  #include <skia/core/SkColorSpace.h>
  #include <skia/gpu/ganesh/GrBackendSurface.h>
  #include <skia/gpu/ganesh/SkSurfaceGanesh.h>
-@@ -517,7 +519,46 @@
+@@ -511,7 +513,46 @@
                  paint.setColor(SK_ColorBLUE);
                  canvas->drawRect(SkRect::MakeXYWH(600, 40, 240, 120), paint);
              }

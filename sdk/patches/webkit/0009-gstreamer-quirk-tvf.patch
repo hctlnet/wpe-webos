@@ -288,7 +288,7 @@
  #include "GStreamerQuirkWesteros.h"
  #include <optional>
  #include <wtf/NeverDestroyed.h>
-@@ -88,7 +90,7 @@
+@@ -83,7 +85,7 @@
      GST_DEBUG("Attempting to parse requested quirks: %s", GST_STR_NULL(quirksString.utf8()));
      if (quirksString) {
          if (WTF::equalLettersIgnoringASCIICase(quirksString.span(), "help"_s)) {
@@ -297,7 +297,7 @@
              return;
          }
  
-@@ -108,6 +110,8 @@
+@@ -103,6 +105,8 @@
                  quirk = WTF::makeUnique<GStreamerQuirkRealtek>();
              else if (WTF::equalLettersIgnoringASCIICase(identifier, "rialto"_s))
                  quirk = WTF::makeUnique<GStreamerQuirkRialto>();
@@ -306,7 +306,7 @@
              else if (WTF::equalLettersIgnoringASCIICase(identifier, "westeros"_s))
                  quirk = WTF::makeUnique<GStreamerQuirkWesteros>();
              else {
-@@ -131,6 +135,7 @@
+@@ -126,6 +130,7 @@
          ADD_QUIRK(Qualcomm);
          ADD_QUIRK(Realtek);
          ADD_QUIRK(Rialto);
@@ -314,7 +314,7 @@
          ADD_QUIRK(Westeros);
  #undef ADD_QUIRK
  
-@@ -150,7 +155,7 @@
+@@ -145,7 +150,7 @@
          return;
  
      if (WTF::equalLettersIgnoringASCIICase(identifierString.span(), "help"_s)) {
@@ -323,7 +323,7 @@
          return;
      }
  
-@@ -159,6 +164,8 @@
+@@ -154,6 +159,8 @@
          m_holePunchQuirk = WTF::makeUnique<GStreamerHolePunchQuirkBcmNexus>();
      else if (WTF::equalLettersIgnoringASCIICase(identifierString.span(), "rialto"_s))
          m_holePunchQuirk = WTF::makeUnique<GStreamerHolePunchQuirkRialto>();

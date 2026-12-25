@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Cross-builds WebKit's missing dependencies into the writable sysroot copy
 # (/work/sysroot, prefix /usr). Runs inside the build container
-# (scripts/run.sh sh scripts/build-deps.sh [package ...]). build/<pkg>.done says
-# what a package was built from: its line in sources.lock and a checksum of our
-# patches and the build commands. Only what has changed since then is built
-# again; logs in logs/<pkg>.log.
+# (scripts/run.sh sh scripts/build-deps.sh [package ...]), MEDIA=1 adds GStreamer
+# for the media build. build/<pkg>.done says what a package was built from: its
+# line in sources.lock and a checksum of our patches and the build commands.
+# Only what has changed since then is built again; logs in logs/<pkg>.log.
 set -e
 SDK=/opt/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot
 T=arm-webos-linux-gnueabi
@@ -92,7 +92,7 @@ stamp() {
         sed '/^# what the package/,$d' /work/scripts/build-deps.sh
         awk -v n="build_$1()" 'index($0, n) == 1 { on = 1 } on { print } on && /}$/ && (/^}/ || index($0, n) == 1) { exit }' \
             /work/scripts/build-deps.sh
-        case "$1" in gst*) sed -n '/^GST_COMMON=/,/^}/p' /work/scripts/build-deps.sh ;; esac
+        case "$1" in gst*) sed -n '/^gst_pkg()/,/^}/p' /work/scripts/build-deps.sh ;; esac
     } | sed 's/^ *#.*//; s/ # .*//; /^ *$/d' | sha256sum | sed 's/ .*//; s/^/recipe /'
 }
 
@@ -157,25 +157,28 @@ build_libgcrypt() {
 }
 build_libtasn1() { auto_pkg libtasn1 $T --disable-doc --disable-valgrind-tests; }
 
-# GStreamer plugins for WebKit's media code (MEDIA=1 build). The SDK has
-# GStreamer 1.24.11 with the base libraries but only a few plugins; these
-# are built against it into /work/stage-gst, NOT into the sysroot: WebKit
-# compiles against the SDK's headers, the plugins use the SDK's libraries
-# at run time (same version). Not part of the default list:
-#   scripts/run.sh sh scripts/build-deps.sh gst_plugins_base gst_plugins_good gst_plugins_bad
-GST_COMMON="-Dauto_features=disabled -Dtests=disabled -Dexamples=disabled -Ddoc=disabled -Dnls=disabled -Dorc=disabled"
-gst_pkg() { # name options...
+# GStreamer for WebKit's media code (MEDIA=1), the core included. The SDK has
+# 1.24.11, whose demuxers and parsers have known vulnerabilities, and modules
+# of different versions cannot be mixed. So everything is built here and takes
+# the place of the SDK's files in the sysroot: WebKit and the TVF sinks compile
+# against it, and bundle-sdk.py takes it from there.
+gst_pkg() { # name options... (everything else is off: plugins, tools, tests, docs, introspection, orc)
     n=$1; shift
-    unpack "$n"
-    B=/work/build/$n
-    rm -rf "$B"
-    meson setup "$B" "$S" --cross-file /work/cross/meson-cross.ini --prefix=/usr --libdir=lib \
-        --buildtype=release -Ddefault_library=shared -Dstrip=false $GST_COMMON "$@"
-    ninja -C "$B" -j "$J"
-    DESTDIR=/work/stage-gst ninja -C "$B" install
+    meson_pkg "$n" -Dauto_features=disabled "$@"
 }
-# appsrc/appsink (WebKit's MSE append pipeline)
-build_gst_plugins_base() { gst_pkg gst-plugins-base -Dapp=enabled -Dtools=disabled -Dintrospection=disabled; }
+# coreelements (queue, typefind, ...) and gst-launch-1.0 for tests/mse/gst-direct.sh; nothing of
+# another version may stay, neither for the compiler nor for the bundle, so the plugins are built
+# again after it
+build_gstreamer() {
+    rm -f /work/build/gst_plugins_*.done $SYSROOT/usr/bin/gst-*-1.0 $SYSROOT/usr/lib/libgst*-1.0.* \
+        $SYSROOT/usr/lib/pkgconfig/gstreamer*.pc
+    rm -rf $SYSROOT/usr/lib/gstreamer-1.0 $SYSROOT/usr/include/gstreamer-1.0
+    gst_pkg gstreamer -Dtools=enabled
+}
+# appsrc/appsink (WebKit's MSE append pipeline), typefind, playbin3/uridecodebin3/parsebin
+build_gst_plugins_base() {
+    gst_pkg gst-plugins-base -Dapp=enabled -Dtypefind=enabled -Dplayback=enabled
+}
 # qtdemux (MP4/fMP4), aacparse/ac3parse/mpegaudioparse, matroskademux (WebM), id3demux (HLS with
 # packed audio)
 build_gst_plugins_good() {
@@ -190,7 +193,7 @@ build_gst_plugins_good() {
 # closedcaption/CEA-608 would need pangocairo, which the SDK lacks)
 build_gst_plugins_bad() {
     gst_pkg gst-plugins-bad -Dvideoparsers=enabled -Dsubenc=enabled -Dmpegtsdemux=enabled -Ddash=enabled \
-        -Dhls=enabled -Dhls-crypto=openssl -Dtools=disabled -Dintrospection=disabled
+        -Dhls=enabled -Dhls-crypto=openssl
 }
 
 # one package in its own shell, so that set -e stops at the first failing step
@@ -199,7 +202,10 @@ if [ "$1" = "--one" ]; then
     exit 0
 fi
 
-[ $# -gt 0 ] || set -- brotli nghttp2 libpsl libsoup glib_networking harfbuzz libwebp woff2 libepoxy \
-    libgpg_error libgcrypt libtasn1
+if [ $# -eq 0 ]; then
+    set -- brotli nghttp2 libpsl libsoup glib_networking harfbuzz libwebp woff2 libepoxy \
+        libgpg_error libgcrypt libtasn1
+    [ "${MEDIA:-0}" != 1 ] || set -- "$@" gstreamer gst_plugins_base gst_plugins_good gst_plugins_bad
+fi
 for p in "$@"; do build "$p"; done
 echo "all dependencies are up to date"

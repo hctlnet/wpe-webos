@@ -1,6 +1,6 @@
 --- a/Source/WebCore/platform/graphics/PlatformDisplay.h
 +++ b/Source/WebCore/platform/graphics/PlatformDisplay.h
-@@ -82,7 +82,7 @@
+@@ -83,7 +83,7 @@
  #if OS(ANDROID)
          Android,
  #endif
@@ -100,7 +100,7 @@
          return;
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
-@@ -646,6 +646,13 @@
+@@ -640,6 +640,13 @@
      case PlatformDisplay::Type::Default:
          break;
  #endif // PLATFORM(GTK)
@@ -116,7 +116,7 @@
  }
 --- a/Source/WebKit/WebProcess/WebPage/glib/WebPageGLib.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/glib/WebPageGLib.cpp
-@@ -310,6 +310,11 @@
+@@ -466,6 +466,11 @@
          info.platform = "WPE"_s;
          break;
  #endif

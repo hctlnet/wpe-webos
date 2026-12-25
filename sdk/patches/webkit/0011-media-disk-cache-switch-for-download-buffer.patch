@@ -1,6 +1,6 @@
 --- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
-@@ -2807,7 +2807,7 @@
+@@ -2828,7 +2828,7 @@
      if (startsWith(name.span(), "urisourcebin"_s) && !m_isLegacyPlaybin && m_preload == MediaPlayer::Preload::Auto) {
          if (isBlob)
              g_object_set(element, "ring-buffer-max-size", static_cast<guint64>(2 * MB), nullptr);

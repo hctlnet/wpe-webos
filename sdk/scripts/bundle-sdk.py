@@ -5,7 +5,7 @@
 bundle-sdk.py OUTDIR [--jsc] [--media]
 WebKit (stage/), our dependencies and the SDK's libraries (sysroot/) are bundled;
 --media: the build with media (stage-media/: video, MSE, EME, GStreamer) plus
-the GStreamer plugins it needs (ours from stage-gst/, the rest from the SDK);
+the GStreamer plugins it needs and the TVF sinks (stage-gst/);
 glibc, EGL/GLES (Mali) and Wayland come from the TV. Data files (CA bundle,
 fonts, xkb) are taken from the Debian bundle in ../out/tvf-web-armhf.
 
@@ -24,15 +24,12 @@ SYSROOT = f"{HERE}/sysroot"
 GST = f"{HERE}/stage-gst/usr/lib"
 OCDM = f"{HERE}/stage-ocdm/usr/lib"  # TVF's OpenCDM client (EME, scripts/build-ocdm.sh)
 DEB = f"{HERE}/../out/tvf-web-armhf"
-# GStreamer's base libraries from the SDK (WebKit is linked against them),
-# from stage-gst only what the SDK lacks (codecparsers for the video parsers)
-SEARCH = [f"{STAGE}/lib", f"{SYSROOT}/usr/lib", f"{SYSROOT}/lib"] + ([GST, OCDM] if with_media else [])
-# plugins: appsrc/appsink, qtdemux, parsers, matroska and the TVF sinks are
-# built here; queue/typefind/playbin3 etc. come from the SDK
-GST_OURS = ["libgstapp.so", "libgstisomp4.so", "libgstaudioparsers.so", "libgstmatroska.so",
-            "libgstvideoparsersbad.so", "libgstsubenc.so", "libgstdash.so", "libgsthls.so", "libgstid3demux.so",
-            "libgstmpegtsdemux.so", "libgsttvf.so"]
-GST_SDK = ["libgstcoreelements.so", "libgsttypefindfunctions.so", "libgstplayback.so"]
+SEARCH = [f"{STAGE}/lib", f"{SYSROOT}/usr/lib", f"{SYSROOT}/lib"] + ([OCDM] if with_media else [])
+# GStreamer plugins from the sysroot (scripts/build-deps.sh), one line per module
+GST_PLUGINS = ["coreelements",
+               "app", "typefindfunctions", "playback",
+               "isomp4", "audioparsers", "matroska", "id3demux",
+               "videoparsersbad", "subenc", "dash", "hls", "mpegtsdemux"]
 # from the TV: glibc, the GPU driver and the Wayland client it uses
 FROM_TV = {"libc.so.6", "libm.so.6", "libpthread.so.0", "librt.so.1", "libdl.so.2", "ld-linux.so.3",
            "libresolv.so.2", "libutil.so.1", "libcrypt.so.1", "libEGL.so.1", "libGLESv2.so.2", "libgbm.so.1",
@@ -119,10 +116,9 @@ add_file(f"{STAGE}/lib/wpe-webkit-2.0/injected-bundle/libWPEInjectedBundle.so",
 add_file(f"{SYSROOT}/usr/lib/gio/modules/libgioopenssl.so", f"{out}/lib/gio/modules/libgioopenssl.so")
 if with_media:
     os.makedirs(f"{out}/lib/gstreamer-1.0", exist_ok=True)
-    for n in GST_OURS:
-        add_file(f"{GST}/gstreamer-1.0/{n}", f"{out}/lib/gstreamer-1.0/{n}")
-    for n in GST_SDK:
-        add_file(f"{SYSROOT}/usr/lib/gstreamer-1.0/{n}", f"{out}/lib/gstreamer-1.0/{n}")
+    for n in GST_PLUGINS:
+        add_file(f"{SYSROOT}/usr/lib/gstreamer-1.0/libgst{n}.so", f"{out}/lib/gstreamer-1.0/libgst{n}.so")
+    add_file(f"{GST}/gstreamer-1.0/libgsttvf.so", f"{out}/lib/gstreamer-1.0/libgsttvf.so")
 while queue:
     f = queue.pop()
     for n in needed(f):
@@ -197,6 +193,7 @@ def lib_version(soname):
 
 SDK_NAME = "webOS SDK (arm-webos-linux-gnueabi_sdk-buildroot)"
 DEB_NAME = "Debian data files (out/tvf-web-armhf)"
+GST_BASE = r"lib/(gstreamer-1\.0/libgst(app|typefindfunctions|playback)\.so|libgst(allocators|app|audio|fft|pbutils|riff|rtp|tag|video)-1\.0\.so)"
 GST_BAD = r"lib/(gstreamer-1\.0/libgst(videoparsersbad|subenc|dash|hls|mpegtsdemux)\.so|libgst(codecparsers|isoff|mpegts|adaptivedemux|uridownloader)-1\.0\.so)"
 # name, files in the bundle (regex), licence, origin:
 #   ("ours",) | ("lock", sources.lock name, [paths in the source, default: top-level licence files])
@@ -225,7 +222,9 @@ COMPONENTS = [
     ("libgpg-error", r"^lib/libgpg-error", "LGPL-2.1-or-later", ("lock", "libgpg-error")),
     ("libgcrypt", r"^lib/libgcrypt", "LGPL-2.1-or-later", ("lock", "libgcrypt")),
     ("libtasn1", r"^lib/libtasn1", "LGPL-2.1-or-later", ("lock", "libtasn1")),
-    ("gst-plugins-base", r"^lib/gstreamer-1\.0/libgstapp\.so$", "LGPL-2.1-or-later", ("lock", "gst-plugins-base")),
+    ("gstreamer", r"^lib/(libgst(reamer|base|net)-1\.0|gstreamer-1\.0/libgstcoreelements\.so)", "LGPL-2.1-or-later",
+     ("lock", "gstreamer")),
+    ("gst-plugins-base", GST_BASE, "LGPL-2.1-or-later", ("lock", "gst-plugins-base")),
     ("gst-plugins-good", r"^lib/gstreamer-1\.0/libgst(isomp4|audioparsers|matroska|id3demux)\.so$",
      "LGPL-2.1-or-later", ("lock", "gst-plugins-good")),
     ("gst-plugins-bad", GST_BAD, "LGPL-2.1-or-later", ("lock", "gst-plugins-bad")),
@@ -242,18 +241,12 @@ COMPONENTS = [
      ("sdk", "freetype.txt", "libtool " + pc_version("freetype2"), SDK_NAME)),
     ("glib", r"^lib/lib(glib|gio|gobject|gmodule)-2\.0", "LGPL-2.1-or-later",
      ("sdk", "glib.txt", pc_version("glib-2.0"), SDK_NAME)),
-    ("gstreamer", r"^lib/(libgst(reamer|base|net)-1\.0|gstreamer-1\.0/libgstcoreelements\.so)", "LGPL-2.1-or-later",
-     ("sdk", "gstreamer.txt", pc_version("gstreamer-1.0"), SDK_NAME)),
-    ("gst-plugins-base-sdk",
-     r"^lib/(libgst(allocators|app|audio|pbutils|riff|rtp|tag|video)-1\.0|gstreamer-1\.0/libgst(typefindfunctions|playback)\.so)",
-     "LGPL-2.1-or-later", ("sdk", "gst-plugins-base.txt", pc_version("gstreamer-plugins-base-1.0"), SDK_NAME)),
     ("icu", r"^lib/libicu", "Unicode-3.0 (ICU licence)", ("sdk", "icu.txt", pc_version("icu-uc"), SDK_NAME)),
     ("libjpeg-turbo", r"^lib/libjpeg", "IJG AND BSD-3-Clause AND Zlib",
      ("sdk", "libjpeg-turbo.txt", pc_version("libjpeg"), SDK_NAME)),
     ("pcre2", r"^lib/libpcre2", "BSD-3-Clause WITH PCRE2-exception", ("sdk", "pcre2.txt", pc_version("libpcre2-8"), SDK_NAME)),
     ("libpng", r"^lib/libpng", "libpng-2.0", ("sdk", "libpng.txt", pc_version("libpng16"), SDK_NAME)),
     ("sqlite", r"^lib/libsqlite3", "blessing (public domain)", ("sdk", "sqlite.txt", pc_version("sqlite3"), SDK_NAME)),
-    ("libunwind", r"^lib/libunwind", "MIT", ("sdk", "libunwind.txt", pc_version("libunwind"), SDK_NAME)),
     ("xkbcommon", r"^lib/libxkbcommon", "MIT", ("sdk", "xkbcommon.txt", pc_version("xkbcommon"), SDK_NAME)),
     ("libxml2", r"^lib/libxml2", "MIT", ("sdk", "libxml2.txt", pc_version("libxml-2.0"), SDK_NAME)),
     ("zlib", r"^lib/libz\.so", "Zlib", ("sdk", "zlib.txt", pc_version("zlib"), SDK_NAME)),

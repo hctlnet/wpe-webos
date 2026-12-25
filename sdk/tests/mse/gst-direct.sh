@@ -6,9 +6,8 @@
 #       -v $PWD/out/mse:/c tvf-web-qemu sh /t/gst-direct.sh
 # Check on the host: ffmpeg -i out/mse/dump-direct/tvf-video-1.h264 -f framemd5 - against test.mp4.
 export GST_PLUGIN_SYSTEM_PATH_1_0=/p GST_REGISTRY_1_0=/tmp/reg.bin GST_REGISTRY_FORK=no
-mkdir -p /p && cp /g/usr/lib/gstreamer-1.0/*.so /p/
-for p in coreelements typefindfunctions playback; do cp /s/usr/lib/gstreamer-1.0/libgst$p.so /p/; done
-L=/g/usr/lib:/s/usr/lib
+mkdir -p /p && cp /s/usr/lib/gstreamer-1.0/*.so /g/usr/lib/gstreamer-1.0/libgsttvf.so /p/
+L=/s/usr/lib
 run() { # name pipeline...
     n=$1; shift
     rm -rf "/c/dump-$n" && mkdir -p "/c/dump-$n"

@@ -1,18 +1,13 @@
---- a/Source/cmake/GStreamerChecks.cmake
-+++ b/Source/cmake/GStreamerChecks.cmake
-@@ -9,7 +9,14 @@
-       else ()
-           set(GSTREAMER_COMPONENTS app pbutils)
-           if (ENABLE_VIDEO)
--              list(APPEND GSTREAMER_COMPONENTS video mpegts tag gl)
-+              # TVF: gl and mpegts only when used (the webOS SDK has neither)
-+              list(APPEND GSTREAMER_COMPONENTS video tag)
-+              if (USE_GSTREAMER_MPEGTS)
-+                  list(APPEND GSTREAMER_COMPONENTS mpegts)
-+              endif ()
-+              if (USE_GSTREAMER_GL)
-+                  list(APPEND GSTREAMER_COMPONENTS gl)
-+              endif ()
-           endif ()
+--- a/Source/cmake/FindGStreamer.cmake
++++ b/Source/cmake/FindGStreamer.cmake
+@@ -132,6 +132,10 @@
+ set(_GSTREAMER_REQUIRED_VARS GSTREAMER_INCLUDE_DIRS GSTREAMER_LIBRARIES GSTREAMER_VERSION GSTREAMER_BASE_INCLUDE_DIRS GSTREAMER_BASE_LIBRARIES)
  
-           if (ENABLE_WEB_AUDIO)
+ foreach (_component ${GStreamer_FIND_COMPONENTS})
++    # TVF: the list also has the optional components (gl, mpegts), which may be missing
++    if (NOT GStreamer_FIND_REQUIRED_${_component})
++        continue ()
++    endif ()
+     set(_gst_component "GSTREAMER_${_component}")
+     string(TOUPPER ${_gst_component} _UPPER_NAME)
+ 

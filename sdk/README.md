@@ -1,11 +1,12 @@
 # WPE WebKit built with the webOS SDK (Mali GPU, JavaScript JIT)
 
 Second way to build `tvf-web`: instead of Debian's armhf userland (own loader, Mesa llvmpipe, JavaScript
-interpreter only) WebKit 2.54.2 is cross-compiled with the webOS SDK (GCC 14.2, armv7-a, **softfp**, glibc
-2.12 headers). It then runs with the TV's own loader and glibc and renders on the TV's Mali-G510 through
-the TV's EGL/GLES. JavaScriptCore runs as interpreter (LLInt): 2.54 has no 32-bit JIT (see below).
-tvf-web and `../PROTOCOL.md` are unchanged. Status 2026-11-02: renders correctly on the living room TV,
-about twice as fast to the first frame and with ~45 % less memory than the Debian bundle (results below).
+interpreter only) WebKit 2.54 is cross-compiled with the webOS SDK (GCC 14.2, armv7-a, **softfp**, glibc
+2.12 headers); the exact versions are in `sources.lock`. It then runs with the TV's own loader and glibc
+and renders on the TV's Mali-G510 through the TV's EGL/GLES. JavaScriptCore runs as interpreter (LLInt):
+2.54 has no 32-bit JIT (see below). tvf-web and `../PROTOCOL.md` are unchanged. Status 2026-11-02: renders
+correctly on the living room TV, about twice as fast to the first frame and with ~45 % less memory than
+the Debian bundle (results below).
 
 ## Layout
 
@@ -15,7 +16,7 @@ about twice as fast to the first frame and with ~45 % less memory than the Debia
 | `sources.lock`, `scripts/fetch-sources.sh` | all sources with pinned sha256 (sums of WebKit, GStreamer and GNOME cross-checked with upstream); a damaged or incomplete archive is fetched again |
 | `cross/` | CMake toolchain file and meson cross file for the SDK |
 | `scripts/run.sh` | runs a command in the container: `nice -n 19 ionice -c3`, `JOBS` (default 3); `WEBOS_SDK_HOST` = SDK elsewhere on the host; as non-root it runs as that user |
-| `scripts/build-deps.sh` | brotli, nghttp2, libpsl, libsoup 3, glib-networking (OpenSSL), harfbuzz, libwebp, woff2, libepoxy, libgpg-error, libgcrypt, libtasn1 into `sysroot/` (a writable copy of the SDK sysroot); on request the GStreamer plugins of the media build into `stage-gst/`. `build/<package>.done` says what a package was built from; after a change in `sources.lock`, in the patches or in its recipe it is built again |
+| `scripts/build-deps.sh` | brotli, nghttp2, libpsl, libsoup 3, glib-networking (OpenSSL), harfbuzz, libwebp, woff2, libepoxy, libgpg-error, libgcrypt, libtasn1 into `sysroot/` (a writable copy of the SDK sysroot); with `MEDIA=1` also GStreamer, which replaces the SDK's there. `build/<package>.done` says what a package was built from; after a change in `sources.lock`, in the patches or in its recipe it is built again |
 | `scripts/build-webkit.sh` | unpack, apply `patches/webkit/*.patch`, configure, build (`build/webkit-<version>`), install (`stage/`); `MEDIA=1` = the media build (`build/webkit-media-<version>`, `stage-media/`); changed patches are synced into the unpacked tree file by file |
 | `scripts/build-helper.sh` | tvf-web against that WebKit (`$ORIGIN/../lib` as rpath); `MEDIA=1`: against the media build |
 | `scripts/build-gst-tvf.sh`, `../helper/gsttvf.c` | the TVF GStreamer sinks of the media build (below) into `stage-gst/` |
@@ -37,13 +38,23 @@ docker build -t tvf-web-sdkbuild docker
 ./scripts/run.sh sh scripts/build-helper.sh
 python3 scripts/bundle-sdk.py out/tvf-web-sdk-armhf
 
-# media build (video, MSE, EME through the TV's decoder, below) - same deps plus:
-./scripts/run.sh sh scripts/build-deps.sh gst_plugins_base gst_plugins_good gst_plugins_bad
-./scripts/run.sh sh scripts/build-gst-tvf.sh
+# media build (video, MSE, EME through the TV's decoder, below)
+./scripts/fetch-sources.sh
+export MEDIA=1
+./scripts/run.sh sh scripts/build-deps.sh             # the same plus GStreamer
 # (builds TVF's OpenCDM client first, scripts/build-ocdm.sh - EME, see below)
-MEDIA=1 ./scripts/run.sh sh scripts/build-webkit.sh all  # or on a faster machine: sh wsl/pack.sh full
+./scripts/run.sh sh scripts/build-webkit.sh all       # or on a faster machine: sh wsl/pack.sh full
+./scripts/run.sh sh scripts/build-gst-tvf.sh
+./scripts/run.sh sh scripts/build-helper.sh
 python3 scripts/bundle-sdk.py out/tvf-web-sdk-media-armhf --media
 ```
+
+**Updating.** Pages from the internet run in this engine, and WebKit's own sandbox is off
+(`ENABLE_BUBBLEWRAP_SANDBOX`), so its processes only have the TV's app jail around them. Therefore look
+through the security advisories of WPE WebKit, GStreamer and libsoup before every release and take their
+latest stable versions: change version, URL and checksum in `sources.lock` (compare the sum with the one upstream
+publishes), then run the commands above; only what has changed is built again. When a WebKit patch no
+longer applies, `scripts/mkpatch.sh` creates it again.
 
 ## Findings before the build
 
@@ -123,8 +134,9 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
   WebKit's in-memory buffering counts as full (`correctBufferingPercentage`, as the Broadcom quirk adds
   its decoder's data): the sinks drain the small queue in bursts whenever the TV takes data, and
   WebKit paused and resumed a progressive MP4 several times a second until it hung.
-* `0010-gstreamer-gl-mpegts-optional.patch` - `GStreamerChecks.cmake` required the GStreamer GL and
-  MPEG-TS libraries, which the SDK lacks; only when `USE_GSTREAMER_GL`/`USE_GSTREAMER_MPEGTS` are on.
+* `0010-gstreamer-gl-mpegts-optional.patch` - WebKit names GStreamer's GL and MPEG-TS libraries as optional
+  components, but `FindGStreamer.cmake` still required every component it was asked for; there is no GL
+  library in our GStreamer.
 * `0011-media-disk-cache-switch-for-download-buffer.patch` - `WPE_SHELL_DISABLE_MEDIA_DISK_CACHE=1` also
   keeps urisourcebin from downloading a progressive file with `preload=auto` into a temp file
   (`/var/tmp`, RAM on the TV): on the living room TV a 1.7 GB ZDF MP4 went in at ~25 MB/s until webOS
@@ -277,14 +289,14 @@ pipeline ends in sinks that take the still encoded streams, and a media server (
 to the TV's hardware decoder; the video plane shows through the compositor's hole punch.
 
 * WebKit: `MEDIA=1` = `ENABLE_VIDEO`, `USE_GSTREAMER`, `ENABLE_MEDIA_SOURCE`, `ENABLE_ENCRYPTED_MEDIA`
-  (GStreamer GL/MPEG-TS off, patch 0010), quirks from patch 0009. Own build and stage directory; the
-  default build stays as it is.
-* GStreamer: the SDK has 1.24.11 with the base libraries and coreelements, typefindfunctions and
-  playback (playbin3, decodebin3, parsebin, urisourcebin). Built here into `stage-gst/` (not the
-  sysroot, WebKit compiles against the SDK's headers): app (appsrc/appsink of the MSE append
-  pipeline), isomp4 (qtdemux), audioparsers, matroska, videoparsersbad (h264parse/h265parse), subenc
-  (webvttenc for WebKit's text combiner and MSE text tracks; closedcaption/CEA-608 would need
-  pangocairo).
+  (GStreamer GL/MPEG-TS off, patch 0010), quirks from patch 0009. Own build and stage directory; the default build
+  stays as it is.
+* GStreamer: the SDK has 1.24.11 without most of the plugins. Core, base, good and bad are built here
+  from the current stable release and take the place of the SDK's libraries in `sysroot/`, so WebKit,
+  the sinks and the plugins all have the same version: coreelements, typefindfunctions, playback
+  (playbin3, decodebin3, parsebin, urisourcebin), app (appsrc/appsink of the MSE append pipeline),
+  isomp4 (qtdemux), audioparsers, matroska, videoparsersbad (h264parse/h265parse), subenc (webvttenc
+  for WebKit's text combiner and MSE text tracks; closedcaption/CEA-608 would need pangocairo).
 * `tvfvideosink`/`tvfaudiosink` (`helper/gsttvf.c`): klass `Decoder/.../Sink/...` and rank MARGINAL+1, so
   WebKit's registry scanner counts them as decoders (`isTypeSupported`, `canPlayType`). They take
   H.264/HEVC as byte-stream or length-prefixed (avc/avc3, hvc1/hev1 - what MSE delivers from MP4: the
@@ -401,7 +413,8 @@ build image (~850 MB), serves them in the LAN with a random token and prints one
 machine; its `setup-wsl.sh` checks Docker and the location (not under `/mnt/c`), unpacks to
 `~/tvf-build`, loads the image and runs `wsl-build.sh` (WebKit, install, sinks, tvf-web, bundle) which
 uploads bundle and logs to `out/wsl/upload`. Later states: `sh wsl/pack.sh update` (the repo's files incl.
-uncommitted changes and `stage-gst`), `update-wsl.sh` on the build machine. Changed WebKit patches reach
+uncommitted changes), `update-wsl.sh` on the build machine, which then fetches and builds changed
+dependencies itself. Changed WebKit patches reach
 the already unpacked tree there through `build-webkit.sh`'s patch sync. The SDK and the TV libraries
 only go to that machine.
 

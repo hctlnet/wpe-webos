@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # TVF: WPE WebKit with media (video, MSE, EME, GStreamer -> TVF sinks) for the webOS TV -
-# build, install, TVF sinks and tvf-web from the current sources, bundle, then upload bundle
-# and logs to the TVF host. Resumable: run it again and ninja continues where it stopped.
+# sources and dependencies that have changed, build, install, TVF sinks and tvf-web from the
+# current sources, bundle, then upload bundle and logs to the TVF host. Resumable: run it
+# again and ninja continues where it stopped.
 # JOBS=n overrides the job count (default: threads, at most one per 2 GB of free memory).
 D=$(cd "$(dirname "$0")" && pwd)
 SRC=@SRC@
@@ -26,6 +27,9 @@ step() { # log command... (stops with the log's tail on failure)
         tail -20 "$l"; up "$l"; exit 1
     fi
 }
+echo "== sources and dependencies"
+step logs/fetch.log sh scripts/fetch-sources.sh
+step logs/deps.log env MEDIA=1 JOBS="$J" ./scripts/run.sh sh scripts/build-deps.sh
 echo "== WebKit mit Medien: $T Threads, $M GB frei, JOBS=$J (Log: $PWD/logs/webkit-media-build.log)"
 t0=$(date +%s)
 ( MEDIA=1 KEEP_GOING=1 JOBS=$J ./scripts/run.sh sh scripts/build-webkit.sh build; echo "exit $?" ) 2>&1 \

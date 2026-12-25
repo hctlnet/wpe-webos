@@ -1,7 +1,8 @@
 # TVF: WebKit-Bau mit Medien auf diesem Rechner (WSL2)
 
-Gebaut wird WPE WebKit 2.54.2 für TVF (webOS-TV-App `com.lsd.tvf`, Repo
+Gebaut wird WPE WebKit für TVF (webOS-TV-App `com.lsd.tvf`, Repo
 `hctlnet/wpe-webos`), und zwar mit Medien: Video, MSE, EME und GStreamer. Die
+Fassungen stehen in `sdk/sources.lock`. Die
 Videodaten landen in den TVF-Sinks (`helper/gsttvf.c`) und gehen von dort zum
 Hardware-Decoder des Fernsehers. Gebaut wird mit dem webOS-SDK im
 Docker-Container `tvf-web-sdkbuild`. Dieser Rechner baut nur, weil er schneller
@@ -18,12 +19,16 @@ In WSL (unter Windows z. B. `wsl -e sh -c "..."`):
 
 Beide starten danach `~/tvf-build/wsl-build.sh`:
 
-1. Der Bau startet mit `ninja -k 0`, also bis zum Ende, auch wenn einzelne Dateien
-   fehlschlagen. Das Log liegt in `~/tvf-build/wpe-webos/sdk/logs/webkit-media-build.log`.
-2. Das Ergebnis wird nach `stage-media/` installiert.
-3. TVF-Sinks und `tvf-web` werden aus dem aktuellen Quelltext gebaut.
-4. Das Bundle wird erzeugt: `out/tvf-web-sdk-media-armhf.tgz`.
-5. Bundle und Logs gehen per HTTP-PUT an den TVF-Host. Das klappt nur, solange
+1. Quellen, die in `sources.lock` neu sind, werden geholt und geprüft. Danach werden
+   nur die Bibliotheken gebaut, an denen sich etwas geändert hat (`scripts/build-deps.sh`,
+   Logs in `sdk/logs/<paket>.log`).
+2. Der Bau von WebKit startet mit `ninja -k 0`, also bis zum Ende, auch wenn einzelne
+   Dateien fehlschlagen. Das Log liegt in
+   `~/tvf-build/wpe-webos/sdk/logs/webkit-media-build.log`.
+3. Das Ergebnis wird nach `stage-media/` installiert.
+4. TVF-Sinks und `tvf-web` werden aus dem aktuellen Quelltext gebaut.
+5. Das Bundle wird erzeugt: `out/tvf-web-sdk-media-armhf.tgz`.
+6. Bundle und Logs gehen per HTTP-PUT an den TVF-Host. Das klappt nur, solange
    dort `pack.sh` läuft.
 
 Der Bau ist fortsetzbar: einfach `sh ~/tvf-build/wsl-build.sh` noch einmal
@@ -33,15 +38,15 @@ Zahl der Threads, höchstens ein Job pro 2 GB freiem RAM.
 ## Wenn eine Datei nicht übersetzt
 
 - Im Log nach `FAILED:` und `error:` suchen.
-- Gebaut wird aus dem gepatchten Baum `wpe-webos/sdk/build/src/wpewebkit-2.54.2`.
-  Er entsteht beim ersten Bau aus `src/wpewebkit-2.54.2.tar.xz` und
-  `patches/webkit/*.patch`. Ein neuer oder geänderter Patch wird erst wirksam,
-  wenn dieser Baum gelöscht und neu entpackt wird. Danach baut ninja nur, was
-  sich geändert hat.
+- Gebaut wird aus dem gepatchten Baum `wpe-webos/sdk/build/src/wpewebkit-<Fassung>`.
+  Er entsteht beim ersten Bau aus `src/wpewebkit-<Fassung>.tar.xz` und
+  `patches/webkit/*.patch`. Hat sich an den Patches etwas geändert, gleicht der
+  nächste Bau die betroffenen Dateien selbst ab, und ninja baut nur, was davon
+  abhängt.
 - Korrekturen gehören in `sdk/patchwork/<Pfad>`. Den Patch danach mit
   `sh scripts/mkpatch.sh <NAME> <Dateien...>` neu erzeugen, siehe `sdk/README.md`.
   Dafür braucht es den unveränderten Baum, den gibt es so:
-  `tar -xf src/wpewebkit-2.54.2.tar.xz -C src`.
+  `tar -xf src/wpewebkit-<Fassung>.tar.xz -C src`.
 
 ## Hinweis
 

@@ -121,7 +121,7 @@
  using namespace WebCore;
  
  WTF_MAKE_TZONE_ALLOCATED_IMPL(AcceleratedSurface);
-@@ -152,8 +168,9 @@
+@@ -146,8 +162,9 @@
  
  void AcceleratedSurface::RenderTarget::createSkiaSurfaceForFramebuffer(unsigned fbo)
  {
@@ -132,7 +132,7 @@
          return;
      }
  
-@@ -161,6 +178,8 @@
+@@ -155,6 +172,8 @@
      glGetIntegerv(GL_STENCIL_BITS, &stencilBits);
  
      auto& display = PlatformDisplay::sharedDisplay();
@@ -141,7 +141,7 @@
      GLContext::ScopedGLContextCurrent scopedCurrent(*display.skiaGLContext());
  
      GrGLFramebufferInfo framebufferInfo;
-@@ -174,6 +193,8 @@
+@@ -168,6 +187,8 @@
  #endif
      auto properties = FontRenderOptions::singleton().createSurfaceProps();
      m_skiaSurface = SkSurfaces::WrapBackendRenderTarget(display.skiaGrContext(), backendRenderTarget, origin, kRGBA_8888_SkColorType, SkColorSpace::MakeSRGB(), &properties);
@@ -150,7 +150,7 @@
  }
  
  #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
-@@ -441,23 +462,72 @@
+@@ -435,23 +456,72 @@
  
  AcceleratedSurface::RenderTargetSHMImage::~RenderTargetSHMImage() = default;
  
@@ -227,7 +227,7 @@
  }
  
  std::unique_ptr<AcceleratedSurface::RenderTarget> AcceleratedSurface::RenderTargetTexture::create(AcceleratedSurface& surface, const IntSize& size)
-@@ -594,6 +664,9 @@
+@@ -588,6 +658,9 @@
  AcceleratedSurface::SwapChain::SwapChain(AcceleratedSurface& surface)
      : m_surface(surface)
  {
