@@ -22,7 +22,7 @@ the Debian bundle (results below).
 | `scripts/build-gst-tvf.sh`, `../helper/gsttvf.c` | the TVF GStreamer sinks of the media build (below) into `stage-gst/` |
 | `scripts/bundle-sdk.py` | bundle: everything except glibc, EGL/GLES and Wayland, which come from the TV; `--media`: the media build plus GStreamer plugins. Stops if something was not built from the sources in `sources.lock` |
 | `wsl/` | building on a faster machine in the LAN (WSL2 + Docker): `pack.sh full\|update` packs, serves and receives the bundle back (below) |
-| `tests/mse/` | offline checks of the media build under qemu: MSE (dash.js), protected content, a looping video |
+| `tests/mse/` | offline checks of the media build under qemu: MSE (dash.js), protected content, a looping video. These and the checks in `tests/{pointer,mixed,eme}/` end with an error when something expected is missing (`tests/expect.sh`) |
 | `compat/glibc-compat.h` | force-included: constants the SDK's glibc 2.12 / Linux 3.10 headers lack |
 | `patches/webkit/` | WebKit patches (below) |
 | `probe/eglprobe2.c` | offscreen Mali EGL test in a child process |

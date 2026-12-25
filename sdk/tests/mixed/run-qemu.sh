@@ -8,6 +8,7 @@
 # without it both are blocked ("[blocked] The page at https://... requested insecure content").
 set -e
 H=$(cd "$(dirname "$0")/../.." && pwd)
+. "$H/tests/expect.sh"
 T=$H/tests/mixed
 O=$H/out/mixed
 B=${1:-$H/out/tvf-web-sdk-media-armhf}
@@ -39,3 +40,5 @@ docker run --rm --network host -e SETTLE=15000 -e SSL_CERT_FILE=/o/ca.pem \
     -e "URL=https://127.0.0.1:8793/mixed.html" -v "$Q:/b:ro" -v "$H/tests/mse:/t:ro" -v "$O:/o" tvf-web-qemu sh /t/page.sh
 grep -E '^\[console\]' "$O/mse.log" | sed 's/^\[console\] [a-z]* //' | head -12
 grep -i -E 'insecure content|mixed' "$O/mse.log" | grep -v '^\[console\] log \[mixed\]' | cut -c1-200 | head -4 || true
+expect "$O/mse.log" 'isSecureContext=true' 'Skript von http://127.0.0.1: geladen, ausgefuehrt=true' \
+    'fetch http://127.0.0.1 (no-cors): erlaubt' '(kein Loopback): gesperrt'

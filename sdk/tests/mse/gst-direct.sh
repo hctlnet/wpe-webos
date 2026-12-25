@@ -14,7 +14,7 @@ run() { # name pipeline...
     echo "== $n"
     # shellcheck disable=SC2068
     qemu-arm -cpu cortex-a15 -E LD_LIBRARY_PATH=$L -E TVF_SINK_DUMP="/c/dump-$n" /s/usr/bin/gst-launch-1.0 -q $@ 2>&1 |
-        grep -E '\] [a-z]+ (caps|-> |EOS|FEHLER)' | cut -c1-160
+        grep -E '\] [a-z]+ (caps|-> |EOS|FEHLER|ERROR)' | cut -c1-160
 }
 run direct filesrc location=/c/test.mp4 ! qtdemux name=d d.video_0 ! queue ! tvfvideosink sync=false \
     d.audio_0 ! queue ! tvfaudiosink sync=false
