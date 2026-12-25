@@ -61,6 +61,8 @@ media element's timeline), `INT64_MIN` = none.
   counted a second time in ACK.
 * A stream can end without any DATA, for example after a seek beyond the end of the sound or beyond
   the last picture. TVF plays the streams that have data. If none has any, it answers EOSDONE at once.
+* The sink itself refuses a stream whose caps the TV cannot play (element error, media element
+  `error`); TVF never sees it.
 * STATE `playing` plays, `false` pauses the TV pipeline. With sync off in the sinks WebKit pushes
   ahead as far as the credit allows; the TV keeps the time and reports it with POS.
 * A sink's connection ending = its stream ends; when both are gone the session is over (TVF unloads

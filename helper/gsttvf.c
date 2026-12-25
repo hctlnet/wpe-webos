@@ -818,10 +818,16 @@ static gboolean tvf_set_caps(GstBaseSink *bs, GstCaps *caps) {
     gchar *c = gst_caps_to_string(caps);
     g_printerr("[tvfsink] %s caps %s%s%s\n", kind(s), c, s->protection ? " - verschluesselt, System " : "",
                s->protection ? s->protection : "");
-    g_free(c);
     if (!ok) {
-        g_printerr("[tvfsink] %s FEHLER: codec_data nicht verwertbar\n", kind(s));
-    } else if (s->nal_len) {
+        /* e.g. xHE-AAC, or a channel layout that ADTS cannot express: with an error
+         * the page can choose another version, otherwise there would only be silence */
+        g_printerr("[tvfsink] %s ERROR: unusable codec_data\n", kind(s));
+        GST_ELEMENT_ERROR(s, STREAM, FORMAT, ("TVF: the TV cannot play this stream"), ("unusable codec_data: %s", c));
+        g_free(c);
+        return FALSE;
+    }
+    g_free(c);
+    if (s->nal_len) {
         g_printerr("[tvfsink] %s -> byte-stream (Laengenfeld %d B, Parametersaetze %u B)\n", kind(s), s->nal_len,
                    s->header->len);
     } else if (s->adts) {
