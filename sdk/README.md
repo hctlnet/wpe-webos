@@ -22,7 +22,7 @@ the Debian bundle (results below).
 | `scripts/build-gst-tvf.sh`, `../helper/gsttvf.c` | the TVF GStreamer sinks of the media build (below) into `stage-gst/` |
 | `scripts/bundle-sdk.py` | bundle: everything except glibc, EGL/GLES and Wayland, which come from the TV; `--media`: the media build plus GStreamer plugins. Stops if something was not built from the sources in `sources.lock` |
 | `wsl/` | building on a faster machine in the LAN (WSL2 + Docker): `pack.sh full\|update` packs, serves and receives the bundle back (below) |
-| `tests/mse/` | offline MSE check (dash.js) of the media build under qemu |
+| `tests/mse/` | offline checks of the media build under qemu: MSE (dash.js), protected content, a looping video |
 | `compat/glibc-compat.h` | force-included: constants the SDK's glibc 2.12 / Linux 3.10 headers lack |
 | `patches/webkit/` | WebKit patches (below) |
 | `probe/eglprobe2.c` | offscreen Mali EGL test in a child process |
@@ -139,8 +139,10 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
   still encoded streams), takes `tvfaudiosink` as audio sink and sets the playbin flags
   text/native-audio/native-video; `GStreamerHolePunchQuirkTVF` makes `tvfvideosink` the video sink of
   every video and hands it the video rectangle (`rectangle` = "x,y,w,h"), while the compositor punches
-  the hole as in 0008. In parsebin a parsed/framed stream the sinks take is exposed without a second
-  parser (`autoplug-select`), which kept rewriting the time stamps of the first B-frame pictures.
+  the hole as in 0008. A looping video (`loop`) starts again with a real seek once the TV has shown
+  its end: WebKit's seamless loop would restart it when the data in the pipeline ends, which is
+  seconds too early here. In parsebin a parsed/framed stream the sinks take is exposed without a
+  second parser (`autoplug-select`), which kept rewriting the time stamps of the first B-frame pictures.
   WebKit's in-memory buffering counts as full (`correctBufferingPercentage`, as the Broadcom quirk adds
   its decoder's data): the sinks drain the small queue in bursts whenever the TV takes data, and
   WebKit paused and resumed a progressive MP4 several times a second until it hung.
@@ -287,6 +289,11 @@ convention; the SDK's own glibc 2.12 crashes under qemu).
   above a programme list) only the control bar stays visible.
 * MSE (media build, 2026-11-02): `tests/mse/run.sh` (content from `tests/mse/make-content.sh`), results
   in the next section.
+* Looping video (media build, 2026-12-25): `tests/mse/run-loop.sh` plays a video of four seconds with
+  the attribute `loop` against TVF's media server with a simulated decoder (TVF `tools/webmedia-test`),
+  once from a server with byte ranges (`tests/mse/ranges.py`) and once from Python's own, which has
+  none. Every round has to be played to its real end, and the video ends normally once the page has
+  taken the attribute away; the script fails if a round is missing.
 * Pointer and wheel (2026-11-03): `tests/pointer/run-qemu.sh` drives tvf-web's test mode (`--keys` with
   `mX:Y`, `cX:Y`, `wD:X:Y`) against a page with a button and a scroll list: mouseover, mousedown
   (`buttons=1`, `detail=1`), mouseup, click with `:hover`, wheel ±80 px on the element under the pointer.

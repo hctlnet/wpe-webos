@@ -1,0 +1,29 @@
+<!doctype html><html><head><meta charset="utf-8"><title>loop</title></head>
+<body style="margin:0;background:#203040">
+<video id="v" style="position:absolute;left:100px;top:100px;width:640px;height:360px" loop muted autoplay></video>
+<script>
+// A file with the loop attribute (patch 0009, supportsSeamlessLooping): every round has to be
+// played to its very end before the next one begins. After three rounds the page takes the
+// attribute away, and the video must end like any other.
+function log(m) { console.log('[loop] ' + m); }
+var v = document.getElementById('v'), rounds = 0, last = 0, highest = 0, began = 0;
+['loadedmetadata', 'playing', 'pause', 'waiting', 'seeking', 'seeked', 'ended', 'error', 'stalled'].forEach(function (n) {
+  v.addEventListener(n, function () {
+    log('event ' + n + ' t=' + v.currentTime.toFixed(2) + (n === 'error' && v.error ? ' code ' + v.error.code + ' ' + v.error.message : ''));
+  });
+});
+v.addEventListener('playing', function () { if (!began) began = performance.now(); });
+setInterval(function () {
+  var t = v.currentTime;
+  if (t < last - 1) {
+    rounds++;
+    log('round ' + rounds + ' ended at ' + highest.toFixed(2) + ' of ' + v.duration.toFixed(2) + ', ' +
+        ((performance.now() - began) / 1000).toFixed(1) + ' s after the start');
+    highest = 0;
+    if (rounds === 3) { v.loop = false; log('no more loop'); }
+  }
+  last = t;
+  if (t > highest) highest = t;
+}, 50);
+v.src = 'loop.mp4';
+</script></body></html>

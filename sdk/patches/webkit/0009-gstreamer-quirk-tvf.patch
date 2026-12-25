@@ -1,6 +1,6 @@
 --- a/Source/WebCore/platform/gstreamer/GStreamerQuirkTVF.h
 +++ b/Source/WebCore/platform/gstreamer/GStreamerQuirkTVF.h
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,47 @@
 +/*
 + * Copyright (C) 2026 L-S-D
 + *
@@ -37,6 +37,7 @@
 +    std::optional<bool> isHardwareAccelerated(GstElementFactory*) final;
 +    unsigned getAdditionalPlaybinFlags() const final { return getGstPlayFlag("text") | getGstPlayFlag("native-audio") | getGstPlayFlag("native-video"); }
 +    std::optional<GstState> eosMediaPlayerState() const final { return GST_STATE_PAUSED; }
++    bool supportsSeamlessLooping() const final { return false; }
 +    bool needsBufferingPercentageCorrection() const final { return true; }
 +    int correctBufferingPercentage(MediaPlayerPrivateGStreamer*, int originalBufferingPercentage, GstBufferingMode) const final;
 +
@@ -332,6 +333,23 @@
      else if (WTF::equalLettersIgnoringASCIICase(identifierString.span(), "westeros"_s))
          m_holePunchQuirk = WTF::makeUnique<GStreamerHolePunchQuirkWesteros>();
      else if (WTF::equalLettersIgnoringASCIICase(identifierString.span(), "fake"_s))
+@@ -330,6 +337,16 @@
+     return GST_STATE_READY;
+ }
+ 
++bool GStreamerQuirksManager::supportsSeamlessLooping() const
++{
++    for (const auto& quirk : m_quirks) {
++        if (!quirk->supportsSeamlessLooping())
++            return false;
++    }
++
++    return true;
++}
++
+ bool GStreamerQuirksManager::needsBufferingPercentageCorrection() const
+ {
+     for (auto& quirk : m_quirks) {
 --- a/Source/WebCore/platform/SourcesGStreamer.txt
 +++ b/Source/WebCore/platform/SourcesGStreamer.txt
 @@ -104,6 +104,7 @@
@@ -350,3 +368,35 @@
  platform/gstreamer/GStreamerQuirkWesteros.cpp
  platform/gstreamer/GStreamerQuirks.cpp
  platform/gstreamer/PlatformSpeechSynthesizerGStreamer.cpp
+--- a/Source/WebCore/platform/gstreamer/GStreamerQuirks.h
++++ b/Source/WebCore/platform/gstreamer/GStreamerQuirks.h
+@@ -102,6 +102,9 @@
+ 
+     virtual std::optional<GstState> eosMediaPlayerState() const { return { }; }
+ 
++    // Seamless looping relies on the segment being done when its last frame has been shown. Sinks that hand the
++    // streams to a decoder outside of the pipeline take them far ahead of the picture: there it is done long before.
++    virtual bool supportsSeamlessLooping() const { return true; }
+ };
+ 
+ class GStreamerHolePunchQuirk : public GStreamerQuirkBase {
+@@ -140,6 +143,7 @@
+     bool isVideoCapsGLCompatible(const GRefPtr<GstCaps>&) const;
+ 
+     GstState eosMediaPlayerState() const;
++    bool supportsSeamlessLooping() const;
+ 
+     bool supportsVideoHolePunchRendering() const;
+     GstElement* createHolePunchVideoSink(bool isLegacyPlaybin, const MediaPlayer*);
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -4124,6 +4124,9 @@
+     if (!player->isVideoPlayer())
+         return false;
+ 
++    if (!GStreamerQuirksManager::singleton().supportsSeamlessLooping())
++        return false;
++
+     // The GStreamer oggdemux element doesn't handle segment seeks.
+     if (m_containerType == ContainerType::Ogg) {
+         GST_DEBUG_OBJECT(m_pipeline.get(), "Seamless seeking not supported for media muxed in Ogg container");
