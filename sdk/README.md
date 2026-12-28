@@ -199,6 +199,9 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
   `probe/readback.c` measures the ways to read a frame back on a TV.
 * `0021-mime-type-of-hbbtv-documents.patch` - `application/vnd.hbbtv.xhtml+xml` is parsed like
   `application/xhtml+xml`, also in frames (ETSI TS 102 796 A.2.6.2).
+* `0022-keys-of-a-remote-control.patch` - the key codes of CE-HTML for Back, Play, Pause, Stop, Rewind and
+  Fast forward, `KeyboardEvent.code` for keys without a hardware key code (TS 102 796 table 12), and
+  `keypress` also for keys that produce no character (A.3.3). `tvf-web` sends every key as a real event.
 
 The patches in `patches/deps/` belong to the libraries that `scripts/build-deps.sh` builds:
 

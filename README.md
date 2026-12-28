@@ -61,7 +61,7 @@ the launcher), `ares-install` puts it next to TVF, which finds it there (start p
 `auto`; a path still selects any other bundle for tests).
 
 Test mode: `tvf-web --url U --png F [--proxy P] [--keys 403,13,mX:Y,cX:Y,wD:X:Y] [--user-script FILE] [--js EXPR]
-[--settle MS] [--timeout MS] [--bg RRGGBB] [--native-keys]` writes the last frame to `F` and the most visible
+[--settle MS] [--timeout MS] [--bg RRGGBB]` writes the last frame to `F` and the most visible
 one to `F-max.png` (composited over `--bg`), prints load/first-frame times and RSS/PSS of all processes.
 `TVF_WEB_DEBUG=1|2` for spawn/frame logging.
 
