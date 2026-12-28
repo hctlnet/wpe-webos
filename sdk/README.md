@@ -197,6 +197,8 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
   limited to 3.7 frames/s there, with the patch it is 37-45. The Mali-G510 (r46p0) on webOS 26 does the
   same on a smaller scale: 73 ms against 3.9 ms, 13 frames/s without and 62 with the patch.
   `probe/readback.c` measures the ways to read a frame back on a TV.
+* `0021-mime-type-of-hbbtv-documents.patch` - `application/vnd.hbbtv.xhtml+xml` is parsed like
+  `application/xhtml+xml`, also in frames (ETSI TS 102 796 A.2.6.2).
 
 The patches in `patches/deps/` belong to the libraries that `scripts/build-deps.sh` builds:
 
