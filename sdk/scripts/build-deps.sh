@@ -39,7 +39,7 @@ unpack() { # name -> sets S (source dir)
     tar -xf "$f" -C /work/build/src/tmp-$1
     mv /work/build/src/tmp-$1/* "$S" && rmdir /work/build/src/tmp-$1
     for p in /work/patches/deps/$1-*.patch; do
-        if [ -f "$p" ]; then patch -d "$S" -p1 < "$p"; fi
+        if [ -f "$p" ]; then patch -F0 -d "$S" -p1 < "$p"; fi
     done
 }
 
