@@ -24,7 +24,7 @@ the Debian bundle (results below).
 | `wsl/` | building on a faster machine in the LAN (WSL2 + Docker): `pack.sh full\|update` packs, serves and receives the bundle back (below) |
 | `tests/mse/` | offline checks of the media build under qemu: MSE (dash.js), protected content, a looping video, going on after a pause. These and the checks in `tests/{pointer,mixed,eme}/` end with an error when something expected is missing (`tests/expect.sh`) |
 | `compat/glibc-compat.h` | force-included: constants the SDK's glibc 2.12 / Linux 3.10 headers lack |
-| `patches/webkit/` | WebKit patches (below) |
+| `patches/webkit/`, `patches/deps/` | patches for WebKit and for the libraries (below) |
 | `probe/eglprobe2.c` | offscreen Mali EGL test in a child process |
 | `probe/pcstest.cpp` | 40-line proof of the Skia stage ABI bug (patch 0006), runs under qemu |
 | `docker-qemu/`, `out/qemu/run-tests*.sh` | offline tests under qemu-arm with Debian armel Mesa (below) |
@@ -100,7 +100,7 @@ SDK's glibc is 2.12 (binaries need nothing newer, the TV has 2.35). From the TV 
 `libglib-2.0.so.0` (2.72), `libffi.so.8`, `libstdc++.so.6` (GCC 11) and `libgcc_s` - the bundle has newer
 copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library exists once per process.
 
-## Patches (`patches/webkit/`)
+## Patches (`patches/`)
 
 * `0001-wpe-vendor-egl-default-display.patch` - `PlatformDisplayDefault` also for WPE: default EGL display,
   Wayland display as fallback; WebProcess falls back to it after GBM/surfaceless; swap chain for that
@@ -178,6 +178,11 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
   so that the TV keeps its last picture. WebKit put off a seek in that state until the pipeline
   reached PAUSED, which it already had: a page that went back after the end without calling `play()`
   waited for `seeked` in vain. Now such a seek is carried out at once. Check: `tests/mse/run-loop.sh`.
+
+The patches in `patches/deps/` belong to the libraries that `scripts/build-deps.sh` builds:
+
+* `libgcrypt-read-from-dev-urandom.patch` - webOS 4 has no `/dev/random`; without it, creating a key with
+  WebCrypto ended the web process.
 
 `tvf-web` itself: `TVF_WEB_CPU=1` = Skia CPU painting (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`), still GPU
 composition; `WEBKIT_USE_SKIA_FOR_COMPOSITION=0` = WebKit's TextureMapper compositor instead of Skia.

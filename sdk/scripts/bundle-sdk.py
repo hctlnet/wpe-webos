@@ -298,10 +298,10 @@ for root, _, files in os.walk(out):
 notice = ["tvf-web bundle: licences of its parts",
           "",
           "Built by wpe-webos (https://github.com/hctlnet/wpe-webos, GPL-3.0-or-later). Everything",
-          "built from source is pinned in its sdk/sources.lock (URL and sha256), WPE WebKit is",
-          "patched with sdk/patches/webkit/, the build scripts are in sdk/scripts/. Libraries from",
-          "the webOS SDK are its builds of the upstream versions listed. Whoever passes this bundle",
-          "on must include this directory and offer the corresponding sources of the LGPL/GPL parts.",
+          "built from source is pinned in its sdk/sources.lock (URL and sha256), the changes to it",
+          "are in sdk/patches/, the build scripts are in sdk/scripts/. Libraries from the webOS SDK",
+          "are its builds of the upstream versions listed. Whoever passes this bundle on must",
+          "include this directory and offer the corresponding sources of the LGPL/GPL parts.",
           "Licence texts: <component>/ below; texts the notices refer to (GPL, LGPL, MPL, Apache)",
           "in common/.", ""]
 missing_texts = []
@@ -316,7 +316,8 @@ for name, _, lic, origin in COMPONENTS:
         texts = ["LICENSE"]
     elif origin[0] == "lock":
         version, url = LOCK[origin[1]][:2]
-        source = url + (" + sdk/patches/webkit" if origin[1] == "wpewebkit" else "")
+        patched = glob.glob(f"{glob.escape(REPO)}/sdk/patches/deps/{origin[1]}-*.patch")
+        source = url + (" + sdk/patches/webkit" if origin[1] == "wpewebkit" else " + sdk/patches/deps" if patched else "")
         texts = lock_texts(origin[1], origin[2] if len(origin) > 2 else None, d)
         if len(origin) > 3:
             shutil.copy2(f"{REPO}/licenses/sdk/{origin[3]}", f"{d}/{origin[3]}")

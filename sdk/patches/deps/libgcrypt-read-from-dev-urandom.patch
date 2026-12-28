@@ -1,0 +1,16 @@
+Subject: read all random numbers from /dev/urandom
+
+webOS 4 has no /dev/random. libgcrypt opens it when it makes a key and ends the process if
+that fails, so a page that created a key with WebCrypto lost its web process.
+
+--- a/configure
++++ b/configure
+@@ -15859,7 +15859,7 @@
+         ;;
+ esac
+ 
+-NAME_OF_DEV_RANDOM="/dev/random"
++NAME_OF_DEV_RANDOM="/dev/urandom"
+ NAME_OF_DEV_URANDOM="/dev/urandom"
+ 
+ # Check whether --enable-endian-check was given.
