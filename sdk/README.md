@@ -178,6 +178,10 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
   so that the TV keeps its last picture. WebKit put off a seek in that state until the pipeline
   reached PAUSED, which it already had: a page that went back after the end without calling `play()`
   waited for `seeked` in vain. Now such a seek is carried out at once. Check: `tests/mse/run-loop.sh`.
+* `0017-gstreamer-live-adaptive-stream-duration.patch` - the adaptive demuxers (HLS, DASH) answer the
+  query for the duration of a live stream without a value. WebKit took this for an error, set the
+  duration to the current position and paused the stream that had just started. Now such a stream has an
+  infinite duration.
 
 The patches in `patches/deps/` belong to the libraries that `scripts/build-deps.sh` builds:
 

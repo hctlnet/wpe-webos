@@ -1,0 +1,89 @@
+Subject: adaptive live streams have an infinite duration
+
+WebKit took the answer of the adaptive demuxers for a live stream ("no duration") for an error.
+The media element then set the duration to the current position and paused the stream that had
+just started, as if it had ended.
+
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+@@ -373,6 +373,7 @@
+     mutable MediaTime m_cachedPosition;
+     mutable bool m_isCachedPositionValid { false };
+     mutable MediaTime m_cachedDuration;
++    mutable MediaTime m_maxTimePlayed { MediaTime::zeroTime() }; // of a stream with infinite duration
+     bool m_canFallBackToLastFinishedSeekPosition { false };
+     bool m_isChangingRate { false };
+     bool m_didDownloadFinish { false };
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -410,6 +410,7 @@
+     m_isEndReached = false;
+     m_isCachedPositionValid = false;
+     m_cachedDuration = MediaTime::invalidTime();
++    m_maxTimePlayed = MediaTime::zeroTime();
+     m_isSeeking = false;
+     m_isSeekPending = false;
+     m_seekTarget = { };
+@@ -1026,9 +1027,13 @@
+     recalculateDurationIfNeeded();
+     MediaTime duration = this->duration();
+     GST_DEBUG_OBJECT(pipeline(), "maxTimeSeekable, duration: %s", toString(duration).utf8().data());
+-    // Infinite duration means live stream.
+-    if (duration.isPositiveInfinite())
+-        return MediaTime::zeroTime();
++    // Infinite duration means live stream. What has been played so far can be played again. (The adaptive demuxers know
++    // the whole time-shift window, but the query for it takes a lock that they hold while they load a playlist, and
++    // that data comes through this thread.)
++    if (duration.isPositiveInfinite()) {
++        m_maxTimePlayed = std::max(m_maxTimePlayed, currentTime());
++        return m_maxTimePlayed;
++    }
+ 
+     return duration;
+ }
+@@ -1495,7 +1500,7 @@
+         return MediaTime::invalidTime();
+ 
+     int64_t duration = 0;
+-    if (!gst_element_query_duration(m_pipeline.get(), GST_FORMAT_TIME, &duration) || !GST_CLOCK_TIME_IS_VALID(duration)) {
++    if (!gst_element_query_duration(m_pipeline.get(), GST_FORMAT_TIME, &duration)) {
+         GST_DEBUG_OBJECT(pipeline(), "Time duration query failed for %s", m_url.string().utf8().data());
+         // https://www.w3.org/TR/2011/WD-html5-20110113/video.html#getting-media-metadata
+         // In order to be strict with the spec, consider that not "enough of the media data has been fetched to determine
+@@ -1504,6 +1509,11 @@
+         return MediaTime::invalidTime();
+     }
+ 
++    // An answer without a duration is how the adaptive demuxers (DASH, HLS) say that the stream is live. m_isLiveStream
++    // does not know: it only tells whether the manifest itself has a length.
++    if (!GST_CLOCK_TIME_IS_VALID(duration))
++        return MediaTime::positiveInfiniteTime();
++
+     GST_LOG_OBJECT(pipeline(), "Duration: %" GST_TIME_FORMAT, GST_TIME_ARGS(duration));
+     return MediaTime(duration, GST_SECOND);
+ }
+@@ -2539,7 +2549,7 @@
+ void MediaPlayerPrivateGStreamer::updateMaxTimeLoaded(double percentage)
+ {
+     MediaTime mediaDuration = duration();
+-    if (!mediaDuration)
++    if (!mediaDuration || mediaDuration.isPositiveInfinite())
+         return;
+ 
+     m_maxTimeLoaded = MediaTime(percentage * static_cast<double>(toGstUnsigned64Time(mediaDuration)) / 100, GST_SECOND);
+@@ -3342,6 +3352,15 @@
+     MediaTime now = currentTime();
+     MediaTime currentDuration = duration();
+ 
++    // Until then it stays infinite. Otherwise HTMLMediaElement takes the current position for the end and pauses the
++    // stream that has just started. At the end, currentTime() is the duration, so ask the sinks for the position.
++    if (currentDuration.isPositiveInfinite()) {
++        if (!m_isEndReached)
++            return;
++        GstClockTime lastPosition = gstreamerPositionFromSinks();
++        now = GST_CLOCK_TIME_IS_VALID(lastPosition) ? MediaTime(lastPosition, GST_SECOND) : m_cachedPosition;
++    }
++
+     auto cacheNewDuration = [this](const MediaTime& now) {
+         GST_DEBUG_OBJECT(pipeline(), "HTMLMediaElement duration previously infinite or unknown (e.g. live stream or unknown duration), setting it to current position.");
+         m_cachedDuration = now;
