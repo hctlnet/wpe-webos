@@ -29,7 +29,7 @@ media element's timeline), `INT64_MIN` = none.
 | 5 | EOS | `uint32 epoch` - no more data in this epoch; the sink waits for EOSDONE before WebKit sees the end |
 | 6 | STATE | `{"playing":true\|false}` - WebKit's pipeline goes to PLAYING / back to PAUSED |
 | 7 | RECT | `{"x","y","w","h"}` - video sink only: the video element in view pixels (tvf-web's view, 1280x720 for HbbTV) |
-| 8 | VOLUME | `{"volume":0.0-10.0,"mute":bool}` - audio sink only |
+| 8 | VOLUME | `{"volume":0.0-10.0,"mute":bool}` - audio sink only; TVF sets it on the TV's pipeline before the first sound and on every change (1.0 = full, more is not possible) |
 | 9 | SEGMENT | `int64 start, double rate, uint32 epoch, uint32 0` - WebKit wants to play from `start` (stream time) at `rate` times the normal speed; sent after HELLO, after every FLUSH before the first DATA, and whenever it changes |
 
 ## TVF -> sink

@@ -35,10 +35,10 @@ docker run --rm --network host -e TVF_MEDIA_SOCK=@tvf-media-test -e SETTLE=${SET
 echo "== Seite"
 grep '^\[console\]' "$C/mse.log" | sed 's/^\[console\] log //' | head -40
 echo "== OpenCDM und Sinks"
-grep -E '^\[ocdm\]|tvfsink\] [a-z]+ (verschluesselt|caps|FEHLER|ERROR)' "$C/mse.log" | cut -c1-200 | head -20 || true
+grep -E '^\[ocdm\]|tvfsink\] [a-z]+ (encrypted|caps|ERROR)' "$C/mse.log" | cut -c1-200 | head -20 || true
 echo "== Lizenzserver"
 cat "$C/license.log"
-expect "$C/mse.log" '[eme] playing' ': 2 Schluessel' '[tvfsink] video verschluesselt (cenc' '[tvfsink] audio verschluesselt (cenc'
+expect "$C/mse.log" '[eme] playing' ': 2 keys' '[tvfsink] video encrypted (cenc' '[tvfsink] audio encrypted (cenc'
 # and it has to go on playing
 t=$(sed -n 's/.*\[eme\] t=\([0-9]*\)\..*/\1/p' "$C/mse.log" | tail -n 1)
 [ "${t:-0}" -ge 20 ] || { echo "WRONG: playback stopped at ${t:-0} s"; exit 1; }

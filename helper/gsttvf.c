@@ -445,7 +445,7 @@ static gboolean crypto_block(GstTvfSink *s, GstBuffer *buf, gsize insize, gsize 
     }
     if (!placed || total != outsize) {
         if (!s->bad_logged)
-            g_printerr("[tvfsink] %s FEHLER: Subsamples passen nicht (%" G_GUINT64_FORMAT " statt %" G_GSIZE_FORMAT
+            g_printerr("[tvfsink] %s ERROR: the subsamples do not fit (%" G_GUINT64_FORMAT " instead of %" G_GSIZE_FORMAT
                        " B)\n", kind(s), total, outsize);
         s->bad_logged = TRUE;
     }
@@ -461,7 +461,7 @@ static gboolean crypto_block(GstTvfSink *s, GstBuffer *buf, gsize insize, gsize 
     g_byte_array_append(s->pre, (const guint8 *) sid, sidl);
     g_byte_array_append(s->pre, (const guint8 *) sub, nsub * 8);
     if (!s->crypted++)
-        g_printerr("[tvfsink] %s verschluesselt (%s, Sitzung %s, %u Subsamples, Muster %u:%u)\n", kind(s),
+        g_printerr("[tvfsink] %s encrypted (%s, session %s, %u subsamples, pattern %u:%u)\n", kind(s),
                    scheme == 2 ? "cbcs" : "cenc", sid, nsub, crypt, skip);
     return TRUE;
 }
@@ -614,7 +614,7 @@ static gpointer reader_main(gpointer data) {
         g_mutex_unlock(&s->lock);
         g_free(b);
         if (err) {
-            g_printerr("[tvfsink] %s TVF-Fehler: %s\n", kind(s), err);
+            g_printerr("[tvfsink] %s error from TVF: %s\n", kind(s), err);
             GST_ELEMENT_ERROR(s, RESOURCE, FAILED, ("TVF: %s", err), (NULL));
             g_free(err);
         }
@@ -699,7 +699,7 @@ static GstFlowReturn wait_until(GstTvfSink *s, gboolean (*ready)(GstTvfSink *, g
     gboolean dead = s->dead;
     g_mutex_unlock(&s->lock);
     if (dead) {
-        GST_ELEMENT_ERROR(s, RESOURCE, WRITE, ("Verbindung zu TVF verloren"), (NULL));
+        GST_ELEMENT_ERROR(s, RESOURCE, WRITE, ("connection to TVF lost"), (NULL));
         return GST_FLOW_ERROR;
     }
     return GST_FLOW_OK;
@@ -817,7 +817,7 @@ static gboolean tvf_set_caps(GstBaseSink *bs, GstCaps *caps) {
     g_free(s->protection);
     s->protection = find_protection(s);
     gchar *c = gst_caps_to_string(caps);
-    g_printerr("[tvfsink] %s caps %s%s%s\n", kind(s), c, s->protection ? " - verschluesselt, System " : "",
+    g_printerr("[tvfsink] %s caps %s%s%s\n", kind(s), c, s->protection ? " - encrypted, system " : "",
                s->protection ? s->protection : "");
     if (!ok) {
         /* e.g. xHE-AAC, or a channel layout that ADTS cannot express: with an error
@@ -829,10 +829,10 @@ static gboolean tvf_set_caps(GstBaseSink *bs, GstCaps *caps) {
     }
     g_free(c);
     if (s->nal_len) {
-        g_printerr("[tvfsink] %s -> byte-stream (Laengenfeld %d B, Parametersaetze %u B)\n", kind(s), s->nal_len,
+        g_printerr("[tvfsink] %s -> byte-stream (length field %d B, parameter sets %u B)\n", kind(s), s->nal_len,
                    s->header->len);
     } else if (s->adts) {
-        g_printerr("[tvfsink] %s -> ADTS (Profil %d, Ratenindex %d, Kanaele %d)\n", kind(s), s->adts_profile,
+        g_printerr("[tvfsink] %s -> ADTS (profile %d, rate index %d, channels %d)\n", kind(s), s->adts_profile,
                    s->adts_sfi, s->adts_ch);
     }
     if (has_tvf(s)) {
@@ -862,7 +862,7 @@ static gboolean tvf_set_caps(GstBaseSink *bs, GstCaps *caps) {
         static int runs[2];
         gchar *f = g_strdup_printf("%s/tvf-%s-%d.%s", dir, kind(s), ++runs[s->video], dump_ext(s, st));
         s->dump = fopen(f, "wb");
-        g_printerr("[tvfsink] %s dump %s%s\n", kind(s), f, s->dump ? "" : " (geht nicht)");
+        g_printerr("[tvfsink] %s dump %s%s\n", kind(s), f, s->dump ? "" : " (cannot be written)");
         g_free(f);
     }
     return TRUE;
@@ -915,7 +915,7 @@ static gboolean tvf_event(GstBaseSink *bs, GstEvent *ev) {
         }
         break;
     case GST_EVENT_EOS:
-        g_printerr("[tvfsink] %s EOS nach %" G_GUINT64_FORMAT " Puffern, %" G_GUINT64_FORMAT " Bytes, %" G_GUINT64_FORMAT
+        g_printerr("[tvfsink] %s EOS after %" G_GUINT64_FORMAT " buffers, %" G_GUINT64_FORMAT " Bytes, %" G_GUINT64_FORMAT
                    " Keyframes, pts %" GST_TIME_FORMAT " .. %" GST_TIME_FORMAT "\n",
                    kind(s), s->count, s->bytes, s->keys, GST_TIME_ARGS(s->first_pts), GST_TIME_ARGS(s->last_pts));
         if (s->dump) fflush(s->dump);
@@ -945,7 +945,7 @@ static GstFlowReturn tvf_wait_event(GstBaseSink *bs, GstEvent *ev) {
     g_mutex_unlock(&s->lock);
     send_msg(s, M_EOS, &epoch, sizeof(epoch), NULL, 0);
     r = wait_until(s, is_eos_done, 0);
-    g_printerr("[tvfsink] %s Ende am TV%s\n", kind(s), r == GST_FLOW_OK ? "" : " (abgebrochen)");
+    g_printerr("[tvfsink] %s end on the TV%s\n", kind(s), r == GST_FLOW_OK ? "" : " (aborted)");
     return r;
 }
 
@@ -965,7 +965,7 @@ static GstFlowReturn tvf_render(GstBaseSink *bs, GstBuffer *buf) {
     g_array_set_size(s->ins, 0);
     if (s->codec && s->nal_len) {
         if (!to_byte_stream(s, m.data, m.size, key) && !s->bad_logged) {
-            g_printerr("[tvfsink] %s FEHLER: Zugriffseinheit mit kaputten Laengenfeldern (%" G_GSIZE_FORMAT " B)\n",
+            g_printerr("[tvfsink] %s ERROR: access unit with broken length fields (%" G_GSIZE_FORMAT " B)\n",
                        kind(s), m.size);
             s->bad_logged = TRUE;
         }
@@ -1027,7 +1027,7 @@ static GstFlowReturn tvf_render(GstBaseSink *bs, GstBuffer *buf) {
             g_mutex_unlock(&s->lock);
             memcpy(s->pre->data, &d, sizeof(d));
             if (!send_msg(s, M_DATA, s->pre->data, s->pre->len, data, n)) {
-                GST_ELEMENT_ERROR(s, RESOURCE, WRITE, ("Verbindung zu TVF verloren"), (NULL));
+                GST_ELEMENT_ERROR(s, RESOURCE, WRITE, ("connection to TVF lost"), (NULL));
                 r = GST_FLOW_ERROR;
             }
         }
@@ -1079,7 +1079,7 @@ static gboolean tvf_start(GstBaseSink *bs) {
     if (sock && *sock) {
         int fd = tvf_connect(sock);
         if (fd < 0) {
-            g_printerr("[tvfsink] %s TVF nicht erreichbar (%s): %s - nur Mitschrift\n", kind(s), sock,
+            g_printerr("[tvfsink] %s cannot reach TVF (%s): %s - only the dump\n", kind(s), sock,
                        g_strerror(errno));
         } else {
             /* the TV keeps the time */
@@ -1091,13 +1091,13 @@ static gboolean tvf_start(GstBaseSink *bs) {
             s->reader = g_thread_new("tvfsink", reader_main, s);
         }
     }
-    g_printerr("[tvfsink] %s start%s\n", kind(s), has_tvf(s) ? " (an TVF)" : "");
+    g_printerr("[tvfsink] %s start%s\n", kind(s), has_tvf(s) ? " (to TVF)" : "");
     return TRUE;
 }
 
 static gboolean tvf_stop(GstBaseSink *bs) {
     GstTvfSink *s = (GstTvfSink *) bs;
-    g_printerr("[tvfsink] %s stop nach %" G_GUINT64_FORMAT " Puffern, %" G_GUINT64_FORMAT " Bytes\n", kind(s), s->count,
+    g_printerr("[tvfsink] %s stop after %" G_GUINT64_FORMAT " buffers, %" G_GUINT64_FORMAT " Bytes\n", kind(s), s->count,
                s->bytes);
     if (has_tvf(s)) {
         g_atomic_int_set(&s->tvf, FALSE);
