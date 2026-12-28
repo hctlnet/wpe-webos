@@ -287,7 +287,8 @@ WebAssembly off, C loop off (LLInt in assembly); media (video, web audio, media 
 EME), GStreamer, WebGL, GPU process, gamepad, WebXR, Vulkan, speech, ATK, spell check, hyphenation, XSLT,
 PDF.js, AVIF, JPEG XL, LCMS, GBM/libdrm, bubblewrap, journald, libbacktrace, sysprof, introspection, docs,
 MiniBrowser, tests and WebDriver off; kept: WOFF2, WebP, JPEG, PNG, Skia (GPU via GLES), remote inspector,
-HTTP/2 (nghttp2), TLS (glib-networking with OpenSSL).
+HTTP/2 (nghttp2), TLS (glib-networking with OpenSSL). The media build has video, MSE, EME and WebGL (3.7 MB
+more; there are HbbTV apps that draw their whole interface with it).
 
 Time at `-j3`, `nice -n 19 ionice -c3` on the Intel N100 while TVH was streaming: dependencies ~15 min,
 WebKit ~7 h 20 min (42 min + 6 h 36 min + final links; two restarts: compat header and `USE_GSTREAMER=OFF`).

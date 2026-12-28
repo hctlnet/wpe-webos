@@ -18,7 +18,8 @@ if [ "${MEDIA:-0}" = 1 ]; then
     # (scripts/build-ocdm.sh, helper/tvf-ocdm.c): TVF hosts the TV's CDMs
     OCDM=/work/stage-ocdm/usr
     # (the programs linking libWPEWebKit must find its libocdm.so dependency: rpath-link)
-    MEDIA_OPTS="-DENABLE_VIDEO=ON -DUSE_GSTREAMER=ON -DENABLE_MEDIA_SOURCE=ON -DENABLE_ENCRYPTED_MEDIA=ON -DUSE_GSTREAMER_GL=OFF -DUSE_GSTREAMER_MPEGTS=OFF -DENABLE_THUNDER=ON -DTHUNDER_INCLUDE_DIR=$OCDM/include/opencdm -DTHUNDER_LIBRARY=$OCDM/lib/libocdm.so -DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,$OCDM/lib"
+    # WebGL: there are HbbTV apps that draw their whole interface with it
+    MEDIA_OPTS="-DENABLE_VIDEO=ON -DENABLE_WEBGL=ON -DUSE_GSTREAMER=ON -DENABLE_MEDIA_SOURCE=ON -DENABLE_ENCRYPTED_MEDIA=ON -DUSE_GSTREAMER_GL=OFF -DUSE_GSTREAMER_MPEGTS=OFF -DENABLE_THUNDER=ON -DTHUNDER_INCLUDE_DIR=$OCDM/include/opencdm -DTHUNDER_LIBRARY=$OCDM/lib/libocdm.so -DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,$OCDM/lib"
 else
     B=/work/build/webkit-$V
     STAGE=/work/stage
