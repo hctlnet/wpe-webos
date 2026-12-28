@@ -1,0 +1,104 @@
+Subject: read frames back as RGBA, which is fast with every driver
+
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+@@ -45,6 +45,10 @@
+ #include <wtf/SystemTracing.h>
+ #include <wtf/TZoneMallocInlines.h>
+ 
++#if CPU(ARM_NEON)
++#include <arm_neon.h>
++#endif
++
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/core/SkCanvas.h>
+ #include <skia/core/SkPaint.h>
+@@ -489,6 +493,33 @@
+         path, frames, width, height, readOk ? "ok" : "FAILED", glGetError(), samples, visible, nonWhite, distinct, first);
+ }
+ 
++// Reads the bound framebuffer into the bitmap, which wants BGRA. Reading GL_BGRA would be one call,
++// but drivers may convert it pixel by pixel on the CPU from uncached memory: a Mali-G71 (r4p0) takes
++// 315 ms for 1280x720 that way and 14 ms for GL_RGBA, the format that every GLES driver has to support.
++// Exchanging red and blue afterwards takes 3 ms.
++static bool tvfReadFrame(ShareableBitmap& bitmap)
++{
++    while (glGetError() != GL_NO_ERROR) { }
++    auto span = bitmap.mutableSpan();
++    glReadPixels(0, 0, bitmap.size().width(), bitmap.size().height(), GL_RGBA, GL_UNSIGNED_BYTE, span.data());
++    if (glGetError() != GL_NO_ERROR)
++        return false;
++
++    auto* pixels = span.data();
++    size_t size = span.size();
++    size_t i = 0;
++#if CPU(ARM_NEON)
++    for (; i + 64 <= size; i += 64) {
++        uint8x16x4_t block = vld4q_u8(pixels + i);
++        std::swap(block.val[0], block.val[2]);
++        vst4q_u8(pixels + i, block);
++    }
++#endif
++    for (; i + 4 <= size; i += 4)
++        std::swap(pixels[i], pixels[i + 2]);
++    return true;
++}
++
+ void AcceleratedSurface::RenderTargetSHMImage::didRenderFrame()
+ {
+     if (m_surface->useSkia()) {
+@@ -513,11 +544,11 @@
+                 paint.setColor(SK_ColorBLUE);
+                 canvas->drawRect(SkRect::MakeXYWH(600, 40, 240, 120), paint);
+             }
+-            // Read back with the GL driver in BGRA (GL_EXT_read_format_bgra) straight into the
+-            // SHM buffer instead of SkSurface::readPixels(), which reads RGBA into a temporary
+-            // buffer and converts it with Skia's CPU raster pipeline - one more full-frame pass,
+-            // and the place where the blank frames came from before the raster pipeline ABI fix
+-            // (patch 0006). TVF_WEB_SKIA_READBACK=1 selects Skia's path again (to check that fix).
++            // Read back with the GL driver straight into the SHM buffer instead of
++            // SkSurface::readPixels(), which reads into a temporary buffer and converts it with
++            // Skia's CPU raster pipeline - one more full-frame pass, and the place where the blank
++            // frames came from before the raster pipeline ABI fix (patch 0006).
++            // TVF_WEB_SKIA_READBACK=1 selects Skia's path again (to check that fix).
+             // Origin is top-left (not mirrored for SHM).
+             static const bool skiaReadback = getenv("TVF_WEB_SKIA_READBACK");
+             if (skiaReadback) {
+@@ -530,25 +561,7 @@
+             GLint previousFramebuffer = 0;
+             glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
+             glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
+-            while (glGetError() != GL_NO_ERROR) { }
+-            glReadPixels(0, 0, m_bitmap->size().width(), m_bitmap->size().height(), GL_BGRA, GL_UNSIGNED_BYTE, m_bitmap->mutableSpan().data());
+-            bool ok = glGetError() == GL_NO_ERROR;
+-            if (!ok) {
+-                // No GL_EXT_read_format_bgra: read RGBA and swap R/B here.
+-                auto* pixels = m_bitmap->mutableSpan().data();
+-                glReadPixels(0, 0, m_bitmap->size().width(), m_bitmap->size().height(), GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+-                ok = glGetError() == GL_NO_ERROR;
+-                if (ok) {
+-                    size_t count = m_bitmap->sizeInBytes();
+-                    for (size_t i = 0; i + 3 < count; i += 4)
+-                        std::swap(pixels[i], pixels[i + 2]);
+-                }
+-                static bool logged;
+-                if (!logged && tvfGLDebug()) {
+-                    logged = true;
+-                    WTFLogAlways("[tvf-gl] glReadPixels GL_BGRA not supported, RGBA + swap: %s", ok ? "ok" : "FAILED");
+-                }
+-            }
++            bool ok = tvfReadFrame(m_bitmap.get());
+             glBindFramebuffer(GL_FRAMEBUFFER, previousFramebuffer);
+             grContext->resetContext(kRenderTarget_GrGLBackendState | kPixelStore_GrGLBackendState);
+             if (!ok)
+@@ -561,8 +574,8 @@
+         return;
+     }
+ 
+-    glReadPixels(0, 0, m_bitmap->size().width(), m_bitmap->size().height(), GL_BGRA, GL_UNSIGNED_BYTE, m_bitmap->mutableSpan().data());
+-    tvfLogReadback("gl", m_bitmap.get(), true);
++    bool ok = tvfReadFrame(m_bitmap.get());
++    tvfLogReadback("gl", m_bitmap.get(), ok);
+ }
+ 
+ std::unique_ptr<AcceleratedSurface::RenderTarget> AcceleratedSurface::RenderTargetTexture::create(AcceleratedSurface& surface, const IntSize& size)
