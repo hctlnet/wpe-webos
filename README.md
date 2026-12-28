@@ -123,8 +123,9 @@ WARRANTY.
 
 Other parts:
 
-- `sdk/patches/webkit/`: changes to WPE WebKit; each patch is under the licence of
-  the files it changes (WebKit: LGPL-2.1-or-later and BSD-2-Clause).
+- `sdk/patches/`: changes to WPE WebKit and to libraries; each patch is under the
+  licence of the files it changes (WebKit: LGPL-2.1-or-later and BSD-2-Clause,
+  GStreamer and libgcrypt: LGPL-2.1-or-later).
 - `helper/cJSON.c`, `helper/cJSON.h`: cJSON 1.7.19, MIT (licence in the files).
 - `helper/ocdm/*.h`: OpenCDM client API in the form of Thunder's OpenCDM
   (rdkcentral/ThunderClientLibraries), Apache-2.0 (`licenses/Apache-2.0.txt`).
