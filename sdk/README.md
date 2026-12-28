@@ -202,6 +202,8 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
 * `0022-keys-of-a-remote-control.patch` - the key codes of CE-HTML for Back, Play, Pause, Stop, Rewind and
   Fast forward, `KeyboardEvent.code` for keys without a hardware key code (TS 102 796 table 12), and
   `keypress` also for keys that produce no character (A.3.3). `tvf-web` sends every key as a real event.
+* `0023-no-fetched-media-in-the-disk-cache.patch` - media that a page loads with `fetch()` does not go to the
+  disk cache, like media from `XMLHttpRequest` and media elements: a film would only wear out the flash.
 
 The patches in `patches/deps/` belong to the libraries that `scripts/build-deps.sh` builds:
 
