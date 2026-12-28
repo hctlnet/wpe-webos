@@ -81,10 +81,12 @@ with open(f"{out}/etc/fonts/fonts.conf", "w") as fc:
   <dir prefix="relative">../../share/fonts</dir>
   <dir>/usr/share/fonts</dir>
   <cachedir prefix="xdg">fontconfig</cachedir>
-  <alias><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias>
+  <!-- the fonts that ETSI TS 102 796 (table 11) asks for: the TV has them. Tiresias is the default font, too -->
+  <alias binding="same"><family>Tiresias</family><prefer><family>TiresiasScreenfont</family><family>DejaVu Sans</family></prefer></alias>
+  <alias binding="same"><family>Letter Gothic 12 Pitch</family><prefer><family>LG Display12</family><family>DejaVu Sans Mono</family></prefer></alias>
+  <alias><family>sans-serif</family><prefer><family>TiresiasScreenfont</family><family>DejaVu Sans</family></prefer></alias>
   <alias><family>serif</family><prefer><family>DejaVu Serif</family></prefer></alias>
-  <alias><family>monospace</family><prefer><family>DejaVu Sans Mono</family></prefer></alias>
-  <alias><family>Tiresias</family><prefer><family>DejaVu Sans</family></prefer></alias>
+  <alias><family>monospace</family><prefer><family>LG Display12</family><family>DejaVu Sans Mono</family></prefer></alias>
 </fontconfig>
 """)
 with open(f"{out}/share/glvnd/egl_vendor.d/50_mesa.json", "w") as f:
