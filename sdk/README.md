@@ -85,7 +85,8 @@ and 2.52 no longer gets security fixes.
 step only exists for GTK and Android. `probe/eglprobe2.c` on the living room TV, in a forked child of the
 dev shell: `eglGetDisplay(EGL_DEFAULT_DISPLAY)` works (also without `XDG_RUNTIME_DIR`/`EGL_PLATFORM`),
 surfaceless context + FBO + `glReadPixels(GL_BGRA_EXT)` give correct pixels, 1280x720 clear + read back
-takes 6.6-7.3 ms. The Wayland display works as well (needs `XDG_RUNTIME_DIR`). Patch 0001 enables the
+takes 6.6-7.3 ms (into a texture; WebKit draws into a renderbuffer, where reading `GL_BGRA` takes ten times
+as long, see patch 0020). The Wayland display works as well (needs `XDG_RUNTIME_DIR`). Patch 0001 enables the
 default display for WPE (Wayland as fallback, loaded with dlopen) and lets that display render into GL
 renderbuffers that are read back into the shared-memory buffers the UI process gets.
 
@@ -123,6 +124,7 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
   `glReadPixels(GL_BGRA)` straight into the SHM buffer instead of `SkSurface::readPixels()` (RGBA into a
   temporary buffer, then a CPU conversion pass); RGBA + swap if the driver has no BGRA readback.
   `TVF_WEB_SKIA_READBACK=1` selects Skia's path again.
+  0020 reads RGBA in every case.
 * `0008-tvf-video-hole.patch` - the video hole of a TV browser without media support in WebKit
   (`ENABLE_VIDEO` stays off, no GStreamer): an element with the attribute `tvf-hole` and its own
   compositing layer (TVF's media.js sets `will-change: transform`) gets WebKit's hole punch buffer as
@@ -189,6 +191,12 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
 * `0019-webkitwebsrc-fewer-pauses-of-the-download.patch` - the queue of the source element may always
   hold 2 MB. Before, a download was stopped after 2% of the file and requested again later, with segments
   of an adaptive stream every 50 KB.
+* `0020-shm-readback-as-rgba.patch` - read the frame as `GL_RGBA` and exchange red and blue with NEON.
+  The Mali-G71 driver of the TV with webOS 4.4 (r4p0) converts `GL_BGRA` very slowly: 315 ms for
+  1280x720, against 14 ms for `GL_RGBA` and 3 ms for the exchange. Every visible change of a page was
+  limited to 3.7 frames/s there, with the patch it is 37-45. The Mali-G510 (r46p0) on webOS 26 does the
+  same on a smaller scale: 73 ms against 3.9 ms, 13 frames/s without and 62 with the patch.
+  `probe/readback.c` measures the ways to read a frame back on a TV.
 
 The patches in `patches/deps/` belong to the libraries that `scripts/build-deps.sh` builds:
 
