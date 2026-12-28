@@ -93,10 +93,8 @@ If TVF closes the socket, tvf-web quits. If tvf-web dies, TVF sees EOF and start
 
 ## HbbTV documents
 
-Pages served as `application/vnd.hbbtv.xhtml+xml` / CE-HTML are not displayable for WebKit. For the main
-document tvf-web refuses WebKit's response, fetches the page once more (same proxy and user agent, at most
-8 MB) and loads it as `text/html` with its real URL as base, so origin and relative addresses stay the
-server's. TVF sees a single `loaded` or `loadFailed`, as for any other page.
+Pages served as `application/vnd.hbbtv.xhtml+xml` (TS 102 796 A.2.6.2) are read as XHTML by WebKit itself, also
+in frames (WebKit patch 0021). For TVF they are pages like any other.
 
 ## Versions
 
