@@ -360,8 +360,9 @@ to the TV's hardware decoder; the video plane shows through the compositor's hol
   WebKit's registry scanner counts them as decoders (`isTypeSupported`, `canPlayType`). They take
   H.264/HEVC as byte-stream or length-prefixed (avc/avc3, hvc1/hev1 - what MSE delivers from MP4: the
   append pipeline's h264parse keeps avc, HEVC has no parser there) and AAC raw or ADTS, MPEG audio,
-  AC-3/E-AC-3, and turn everything into what the TV's ES input takes: byte-stream with the parameter
-  sets from `codec_data` in front of each key frame (after an AUD), AAC with an ADTS header per frame.
+  AC-3/E-AC-3 (the last three only from a parser: unparsed MP3 would arrive without time stamps), and turn
+  everything into what the TV's ES input takes: byte-stream with the parameter sets from `codec_data` in
+  front of each key frame (after an AUD), AAC with an ADTS header per frame.
   `rectangle`, `volume`/`mute` (GstStreamVolume, else playsink looks for a `volume` element); they
   never drop (WebKit sets `max-lateness` 100 ms with QoS on video sinks). With TVF (`TVF_MEDIA_SOCK`)
   they send the access units with their stream time to TVF's media server (`../PROTOCOL-MEDIA.md`):
