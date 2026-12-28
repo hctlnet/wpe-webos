@@ -59,6 +59,7 @@ struct OpenCDMSystem {
 struct OpenCDMSession {
     struct OpenCDMSession *next;
     int refs;
+    int calls;    /* callbacks that are running (each with a reference) */
     uint32_t id, sys;
     char ks[64];
     char sid[256];
@@ -188,6 +189,15 @@ static struct OpenCDMSession *find_session(uint32_t id) {
     return NULL;
 }
 
+static __thread int in_event; /* this thread runs the callbacks */
+
+/* No callbacks from here on: WebKit's object may be gone as soon as the caller returns. The callbacks
+ * wait for nothing, WebKit only passes them on to its main thread. */
+static void silence_locked(struct OpenCDMSession *s) {
+    s->silent = 1;
+    while (s->calls && !in_event) pthread_cond_wait(&G.cond, &G.lock);
+}
+
 static void session_unref_locked(struct OpenCDMSession *s) {
     if (--s->refs > 0) return;
     for (struct OpenCDMSession **p = &G.sessions; *p; p = &(*p)->next)
@@ -239,6 +249,8 @@ static void on_event(uint32_t type, rd *r) {
         return;
     }
     s->refs++;
+    s->calls++;
+    in_event = 1;
     OpenCDMSessionCallbacks cb = s->cb;
     void *user = s->user;
     if (type == R_MESSAGE) {
@@ -324,6 +336,9 @@ static void on_event(uint32_t type, rd *r) {
         if (n && cb.keys_updated_callback) cb.keys_updated_callback(s, user);
         pthread_mutex_lock(&G.lock);
     }
+    in_event = 0;
+    s->calls--;
+    pthread_cond_broadcast(&G.cond);
     session_unref_locked(s);
     pthread_mutex_unlock(&G.lock);
 }
@@ -577,8 +592,9 @@ OpenCDMError opencdm_construct_session(struct OpenCDMSystem *system, const Licen
 OpenCDMError opencdm_destruct_session(struct OpenCDMSession *session) {
     if (!session) return ERROR_INVALID_ACCESSOR;
     pthread_mutex_lock(&G.lock);
-    int last = session->refs == 1;
+    int last = session->refs - session->calls == 1;
     uint32_t id = session->id;
+    if (last) silence_locked(session);
     session_unref_locked(session);
     pthread_mutex_unlock(&G.lock);
     if (last) {
@@ -658,7 +674,7 @@ OpenCDMError opencdm_session_close(struct OpenCDMSession *session) {
     uint32_t st = request(D_SCLOSE, a, 10000, NULL, 0);
     g_byte_array_unref(a);
     pthread_mutex_lock(&G.lock);
-    session->silent = 1;
+    silence_locked(session);
     pthread_mutex_unlock(&G.lock);
     return st ? ERROR_FAIL : ERROR_NONE;
 }
