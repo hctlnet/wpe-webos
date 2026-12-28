@@ -1277,6 +1277,9 @@ static void handle_cmd(cJSON *j) {
         add_own_scripts();
     } else if (!strcmp(cmd, "visible")) {
         wpe_view_set_visible(g_wview, !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "on")));
+    } else if (!strcmp(cmd, "focus")) {
+        if (cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(j, "on"))) wpe_view_focus_out(g_wview);
+        else wpe_view_focus_in(g_wview);
     } else if (!strcmp(cmd, "close")) {
         g_main_loop_quit(g_loop);
     }

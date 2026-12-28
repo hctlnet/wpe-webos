@@ -57,6 +57,7 @@ The first message from tvf-web is `ready`; it carries a memfd as `SCM_RIGHTS` an
 | `{"cmd":"clearUserScripts"}` | | remove them (tvf-web's own scripts for messages and the console stay) |
 | `{"cmd":"resize","w":W,"h":H}` | | new size; answered by `buffers` |
 | `{"cmd":"visible","on":false}` | | page hidden/visible (WebKit throttles hidden pages) |
+| `{"cmd":"focus","on":false}` | | whether the page has the focus (`focus` and `blur` events, `document.hasFocus()`): only while its keys go to it (TS 102 796 10.2.2). A new view has it |
 | `{"cmd":"close"}` | | quit; tvf-web sends `exit` and ends |
 
 ## Events (tvf-web → TVF)
