@@ -52,13 +52,14 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+/* only whole frames: decodebin puts a parser before the sink if the caps do not say so */
 #define VIDEO_CAPS                                                                                                     \
     "video/x-h264, stream-format=(string){ byte-stream, avc, avc3 }, alignment=(string)au; "                          \
     "video/x-h265, stream-format=(string){ byte-stream, hvc1, hev1 }, alignment=(string)au"
 #define AUDIO_CAPS                                                                                                     \
     "audio/mpeg, mpegversion=(int){ 2, 4 }, stream-format=(string){ adts, raw }; "                                    \
-    "audio/mpeg, mpegversion=(int)1; "                                                                                \
-    "audio/x-ac3; audio/x-eac3"
+    "audio/mpeg, mpegversion=(int)1, parsed=(boolean)true; "                                                          \
+    "audio/x-ac3, framed=(boolean)true; audio/x-eac3, framed=(boolean)true"
 
 /* protocol (PROTOCOL-MEDIA.md): 8-byte head (type, payload length; little
  * endian), sink -> TVF 1..9, TVF -> sink 101..105 */
