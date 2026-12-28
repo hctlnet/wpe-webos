@@ -186,6 +186,9 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
   changes. A seek at that moment got lost or flushed only one of the sinks, and the video stood still.
   WebKit now seeks when all streams are connected to the sinks, checks that the flush has reached every
   one of them, and tries again otherwise.
+* `0019-webkitwebsrc-fewer-pauses-of-the-download.patch` - the queue of the source element may always
+  hold 2 MB. Before, a download was stopped after 2% of the file and requested again later, with segments
+  of an adaptive stream every 50 KB.
 
 The patches in `patches/deps/` belong to the libraries that `scripts/build-deps.sh` builds:
 

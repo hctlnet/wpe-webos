@@ -1,0 +1,44 @@
+Subject: fewer pauses of a download
+
+The source element stopped the download whenever 2% of the file were in its queue and made a new
+request later. With the segments of an adaptive stream (some MB each), that was every 50 KB.
+
+--- a/Source/WebCore/platform/graphics/gstreamer/WebKitWebSourceGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/WebKitWebSourceGStreamer.cpp
+@@ -61,6 +61,13 @@
+ // reached, the download task resumes.
+ #define LOW_QUEUE_FACTOR_THRESHOLD 0.2
+ 
++// The queue may always hold as much as a small resource has. Each pause costs a new request, and with 2% of
++// a segment of an adaptive stream (some MiB) most of the time would go into waiting for the responses.
++static double maxQueueSize(uint64_t resourceSize)
++{
++    return std::max<double>(resourceSize * HIGH_QUEUE_FACTOR_THRESHOLD, SMALL_MEDIA_RESOURCE_MAX_SIZE);
++}
++
+ struct WebKitWebSrcPrivate {
+ 
+     ThreadSafeWeakPtr<WebCore::MediaPlayerPrivateGStreamer> player;
+@@ -415,9 +422,9 @@
+     }
+ 
+     size_t queueSize = gst_adapter_available(members->adapter.get());
+-    GST_TRACE_OBJECT(src, "queue size %zu (min %1.0f)", queueSize, *members->size * HIGH_QUEUE_FACTOR_THRESHOLD * LOW_QUEUE_FACTOR_THRESHOLD);
++    GST_TRACE_OBJECT(src, "queue size %zu (min %1.0f)", queueSize, maxQueueSize(*members->size) * LOW_QUEUE_FACTOR_THRESHOLD);
+ 
+-    if (queueSize >= *members->size * HIGH_QUEUE_FACTOR_THRESHOLD * LOW_QUEUE_FACTOR_THRESHOLD) {
++    if (queueSize >= maxQueueSize(*members->size) * LOW_QUEUE_FACTOR_THRESHOLD) {
+         GST_TRACE_OBJECT(src, "queue size above low watermark, not restarting download");
+         return;
+     }
+@@ -451,8 +458,8 @@
+     }
+ 
+     size_t queueSize = gst_adapter_available(members->adapter.get());
+-    GST_TRACE_OBJECT(src, "queue size %zu (max %1.0f)", queueSize, *members->size * HIGH_QUEUE_FACTOR_THRESHOLD);
+-    if (queueSize <= *members->size * HIGH_QUEUE_FACTOR_THRESHOLD) {
++    GST_TRACE_OBJECT(src, "queue size %zu (max %1.0f)", queueSize, maxQueueSize(*members->size));
++    if (queueSize <= maxQueueSize(*members->size)) {
+         GST_TRACE_OBJECT(src, "queue size under high watermark, not stopping download");
+         return;
+     }
