@@ -1176,6 +1176,14 @@ static int create_view(const char *data_dir, const char *ua, int media) {
     /* EME (needs a build with ENABLE_ENCRYPTED_MEDIA: ClearKey for now) */
     webkit_settings_set_enable_encrypted_media(s, media);
     webkit_settings_set_enable_media_stream(s, FALSE);
+    /* With Apple's variant of MediaSource, WebKit tells the page when it may load, and dash.js and hls.js
+     * prefer it where it exists. Once enough picture and sound are there, dash.js then does not load
+     * the subtitles that the viewer turns on either. HbbTV only knows the standard one */
+    WebKitFeatureList *features = webkit_settings_get_all_features();
+    WebKitFeature *managed = webkit_feature_list_find(features, "ManagedMediaSource");
+    if (managed) webkit_settings_set_feature_enabled(s, managed, FALSE);
+    else fprintf(stderr, "[web] no ManagedMediaSource setting\n");
+    webkit_feature_list_unref(features);
     webkit_settings_set_enable_page_cache(s, FALSE);
     webkit_settings_set_enable_developer_extras(s, TRUE);
     webkit_settings_set_enable_2d_canvas_acceleration(s, FALSE);
