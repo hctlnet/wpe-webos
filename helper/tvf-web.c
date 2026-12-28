@@ -857,6 +857,7 @@ static struct {
     int waiting;         /* the page process has not begun to load it */
     int again;           /* loaded a second time after its process was ended */
     int failed;          /* there is no page to report as loaded */
+    int entry;           /* its first page is not there yet */
 } g_load;
 
 static void send_or_print(cJSON *j) {
@@ -937,6 +938,7 @@ static void start_load(const char *url, int id) {
     g_load.url = g_strdup(url);
     g_load.id = id;
     g_load.again = 0;
+    g_load.entry = 1;
     load_url();
 }
 
@@ -983,7 +985,9 @@ static void on_load_changed(WebKitWebView *v, WebKitLoadEvent e, gpointer user) 
         return;
     }
     if (e == WEBKIT_LOAD_COMMITTED) {
+        if (g_load.waiting) return; /* the previous page has moved on by itself */
         g_process = 1;
+        g_load.entry = 0;
         unwatch();
         return;
     }
@@ -1003,6 +1007,24 @@ static void on_load_changed(WebKitWebView *v, WebKitLoadEvent e, gpointer user) 
     }
 }
 
+/* An HbbTV application whose first page is an error page has not loaded, and until then the
+ * one before goes on (TS 102 796 6.2.2.11): the error page does not take its place */
+static gboolean on_decide_policy(WebKitWebView *v, WebKitPolicyDecision *d, WebKitPolicyDecisionType type, gpointer user) {
+    (void) v;
+    (void) user;
+    if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE || !g_load.entry || g_load.waiting) return FALSE;
+    WebKitResponsePolicyDecision *rd = WEBKIT_RESPONSE_POLICY_DECISION(d);
+    if (!webkit_response_policy_decision_is_main_frame_main_resource(rd)) return FALSE;
+    WebKitURIResponse *resp = webkit_response_policy_decision_get_response(rd);
+    guint status = webkit_uri_response_get_status_code(resp);
+    if (status < 400) return FALSE;
+    char what[32];
+    g_snprintf(what, sizeof(what), "HTTP status %u", status);
+    webkit_policy_decision_ignore(d);
+    load_failed(webkit_uri_response_get_uri(resp), what);
+    return TRUE;
+}
+
 /* TRUE = WebKit does not show an error page of its own: TVF tells the user */
 static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, char *uri, GError *err, gpointer user) {
     (void) v;
@@ -1010,6 +1032,7 @@ static gboolean on_load_failed(WebKitWebView *v, WebKitLoadEvent e, char *uri, G
     if (g_debug) fprintf(stderr, "[tvf-web] load of %s ended: %s\n", uri, err ? err->message : "?");
     if (e != WEBKIT_LOAD_STARTED) return TRUE; /* broken off, but there is a page (or the user has left it) */
     if (g_load.waiting && strcmp(uri, g_load.url)) return TRUE; /* the previous page */
+    if (g_load.failed) return TRUE; /* on_decide_policy has reported it */
     g_load.failed = 1;
     /* another load has taken its place, or WebKit's media player loads the address itself */
     if (g_error_matches(err, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED) ||
@@ -1220,6 +1243,7 @@ static int create_view(const char *data_dir, const char *ua, int media) {
                 wpe_view_get_height(g_wview), (void *) tl);
     g_signal_connect(g_wview, "buffer-rendered", G_CALLBACK(on_buffer_rendered), NULL);
     g_signal_connect(g_view, "load-changed", G_CALLBACK(on_load_changed), NULL);
+    g_signal_connect(g_view, "decide-policy", G_CALLBACK(on_decide_policy), NULL);
     g_signal_connect(g_view, "load-failed", G_CALLBACK(on_load_failed), NULL);
     g_signal_connect(g_view, "load-failed-with-tls-errors", G_CALLBACK(on_tls_error), NULL);
     g_signal_connect(g_view, "script-dialog", G_CALLBACK(on_script_dialog), NULL);
