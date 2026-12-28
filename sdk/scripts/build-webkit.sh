@@ -54,7 +54,7 @@ unpack() {
     for p in /work/patches/webkit/*.patch; do
         if [ -f "$p" ]; then
             echo "Patch $(basename "$p")"
-            patch -d "$U/wpewebkit-$V" -p1 --no-backup-if-mismatch < "$p"
+            patch -F0 -d "$U/wpewebkit-$V" -p1 --no-backup-if-mismatch < "$p"
         fi
     done
     patched_files > "$U/wpewebkit-$V/.tvf-patched-files"
@@ -77,7 +77,7 @@ sync_patches() {
     tar -xf /work/src/wpewebkit-$V.tar.xz -C "$W" -T "$W/members" 2> /dev/null || true
     mkdir -p "$W/wpewebkit-$V"
     for p in /work/patches/webkit/*.patch; do
-        patch -s -d "$W/wpewebkit-$V" -p1 --no-backup-if-mismatch < "$p"
+        patch -s -F0 -d "$W/wpewebkit-$V" -p1 --no-backup-if-mismatch < "$p"
     done
     while read -r f; do
         if [ -f "$W/wpewebkit-$V/$f" ]; then
