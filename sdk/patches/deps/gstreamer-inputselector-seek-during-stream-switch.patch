@@ -1,0 +1,45 @@
+Subject: inputselector: do not hold the lock of the active pad while an event travels upstream
+
+A seek can make the demuxer remove its pads. playbin then shuts the inputselector down from
+the same thread, which waited for this lock for ever.
+
+--- a/plugins/elements/gstinputselector.c
++++ b/plugins/elements/gstinputselector.c
+@@ -1810,7 +1810,7 @@
+   GstIterator *iter;
+   gboolean done = FALSE;
+   GValue item = { 0, };
+-  GstPad *eventpad;
++  GstPad *eventpad = NULL;
+   GList *pushed_pads = NULL;
+ 
+   sel = GST_INPUT_SELECTOR (parent);
+@@ -1826,20 +1826,22 @@
+   if (GST_EVENT_IS_SERIALIZED (event) && GST_EVENT_IS_DOWNSTREAM (event))
+     gst_input_selector_maybe_commit_active_pad (sel);
+ 
+-  if (sel->active_sinkpad) {
++  if (sel->active_sinkpad)
+     eventpad = gst_object_ref (sel->active_sinkpad);
+-    GST_INPUT_SELECTOR_UNLOCK (sel);
+ 
++  /* A seek can make upstream remove its pads, and playbin then shuts this
++   * element down from the same thread, which takes the active_sinkpad_lock for
++   * writing. So do not hold it while the event travels upstream. */
++  GST_INPUT_SELECTOR_UNLOCK (sel);
++  g_rw_lock_reader_unlock (&sel->active_sinkpad_lock);
++
++  if (eventpad) {
+     gst_event_ref (event);
+     result |= gst_pad_push_event (eventpad, event);
+     pushed_pads = g_list_append (pushed_pads, eventpad);
+     gst_object_unref (eventpad);
+-  } else {
+-    GST_INPUT_SELECTOR_UNLOCK (sel);
+   }
+ 
+-  g_rw_lock_reader_unlock (&sel->active_sinkpad_lock);
+-
+   /* This is now essentially a copy of gst_pad_event_default_dispatch
+    * with a different iterator */
+   while (!done) {

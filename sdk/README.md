@@ -182,9 +182,17 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
   query for the duration of a live stream without a value. WebKit took this for an error, set the
   duration to the current position and paused the stream that had just started. Now such a stream has an
   infinite duration.
+* `0018-gstreamer-seek-while-streams-are-replaced.patch` - playbin replaces the streams when the bitrate
+  changes. A seek at that moment got lost or flushed only one of the sinks, and the video stood still.
+  WebKit now seeks when all streams are connected to the sinks, checks that the flush has reached every
+  one of them, and tries again otherwise.
 
 The patches in `patches/deps/` belong to the libraries that `scripts/build-deps.sh` builds:
 
+* `gst-plugins-bad-adaptivedemux-*.patch`, `gstreamer-inputselector-*.patch` - WebKit needs its main
+  thread for the data of every download and also seeks from there. While a playlist was loaded or the
+  bitrate changed, a seek or the start of a stream waited for a lock that was only released once this
+  data had arrived, and the web process stood still for good.
 * `libgcrypt-read-from-dev-urandom.patch` - webOS 4 has no `/dev/random`; without it, creating a key with
   WebCrypto ended the web process.
 

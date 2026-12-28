@@ -1,0 +1,186 @@
+Subject: adaptivedemux: seek while the bitrate changes
+
+A seek between the end of the old streams and the start of the new ones only reached the old
+ones, and the playback stopped. The prepared streams now take part in the seek, and nothing is
+exposed while it is on its way. A seek that comes while the pads are being exposed is refused,
+the application has to repeat it (WebKit does, see webkit/0018).
+
+--- a/gst-libs/gst/adaptivedemux/gstadaptivedemux.c
++++ b/gst-libs/gst/adaptivedemux/gstadaptivedemux.c
+@@ -183,6 +183,8 @@
+   gint update_failed_count;
+ 
+   gint seeks_running;           /* MT safe */
++  gboolean exposing;            /* protected by manifest_lock */
++  gboolean seek_flushing;       /* protected by manifest_lock */
+ 
+   guint32 segment_seqnum;       /* protected by manifest_lock */
+ 
+@@ -1240,6 +1242,10 @@
+ 
+   g_return_val_if_fail (demux->prepared_streams != NULL, FALSE);
+ 
++  /* The manifest_lock is released in between, see
++   * gst_adaptive_demux_handle_seek_event() */
++  demux->priv->exposing = TRUE;
++
+   old_streams = demux->streams;
+   demux->streams = demux->prepared_streams;
+   demux->prepared_streams = NULL;
+@@ -1316,6 +1322,8 @@
+     stream->do_block = FALSE;
+   }
+ 
++  demux->priv->exposing = FALSE;
++
+   GST_DEBUG_OBJECT (demux, "All streams are exposed");
+ 
+   return TRUE;
+@@ -1580,6 +1588,46 @@
+     gst_uri_downloader_reset (demux->downloader);
+ }
+ 
++/* Makes the prepared streams ready to preroll again after
++ * gst_adaptive_demux_stop_tasks() has cancelled them.
++ *
++ * must be called with manifest_lock taken */
++static void
++gst_adaptive_demux_reset_prepared_streams (GstAdaptiveDemux * demux)
++{
++  GList *iter;
++
++  for (iter = demux->prepared_streams; iter; iter = g_list_next (iter)) {
++    GstAdaptiveDemuxStream *stream = iter->data;
++
++    g_mutex_lock (&stream->fragment_download_lock);
++    stream->cancelled = FALSE;
++    stream->replaced = FALSE;
++    g_mutex_unlock (&stream->fragment_download_lock);
++    stream->do_block = TRUE;
++  }
++
++  g_mutex_lock (&demux->priv->preroll_lock);
++  demux->priv->preroll_pending = g_list_length (demux->prepared_streams);
++  g_mutex_unlock (&demux->priv->preroll_lock);
++}
++
++/* Frees the prepared streams when a seek has made new ones in next_streams.
++ *
++ * must be called with manifest_lock taken */
++static void
++gst_adaptive_demux_drop_prepared_streams (GstAdaptiveDemux * demux)
++{
++  GList *streams = demux->prepared_streams;
++
++  demux->prepared_streams = NULL;
++  g_list_free_full (streams, (GDestroyNotify) gst_adaptive_demux_stream_free);
++
++  g_mutex_lock (&demux->priv->preroll_lock);
++  demux->priv->preroll_pending = g_list_length (demux->next_streams);
++  g_mutex_unlock (&demux->priv->preroll_lock);
++}
++
+ static gboolean
+ gst_adaptive_demux_handle_seek_event (GstAdaptiveDemux * demux, GstPad * pad,
+     GstEvent * event)
+@@ -1593,6 +1641,7 @@
+   guint32 seqnum;
+   gboolean update;
+   gboolean ret;
++  gboolean use_prepared = FALSE;
+   GstSegment oldsegment;
+   GstAdaptiveDemuxStream *stream = NULL;
+ 
+@@ -1601,6 +1650,17 @@
+   GST_API_LOCK (demux);
+   gst_adaptive_demux_lock_manifest_for_seek (demux);
+ 
++  if (demux->priv->exposing) {
++    /* The old pads are being replaced by new ones that are not linked down to
++     * the sinks yet, so a flush would reach neither the sinks nor the data that
++     * is still queued on the way there. The seek has to be sent again. */
++    GST_MANIFEST_UNLOCK (demux);
++    GST_API_UNLOCK (demux);
++    GST_INFO_OBJECT (demux, "Refusing to seek while pads are being exposed");
++    gst_event_unref (event);
++    return FALSE;
++  }
++
+   gst_event_parse_seek (event, &rate, &format, &flags, &start_type, &start,
+       &stop_type, &stop);
+ 
+@@ -1766,15 +1826,19 @@
+     GST_DEBUG_OBJECT (demux, "sending flush start");
+     fevent = gst_event_new_flush_start ();
+     gst_event_set_seqnum (fevent, seqnum);
++    demux->priv->seek_flushing = TRUE;
+     GST_MANIFEST_UNLOCK (demux);
+     gst_adaptive_demux_push_src_event (demux, fevent);
+     gst_adaptive_demux_lock_manifest_for_seek (demux);
+ 
+     gst_adaptive_demux_stop_tasks (demux, FALSE);
++    demux->priv->seek_flushing = FALSE;
++    use_prepared = demux->prepared_streams != NULL;
+   } else if ((rate > 0 && start_type != GST_SEEK_TYPE_NONE) ||
+       (rate < 0 && stop_type != GST_SEEK_TYPE_NONE)) {
+ 
+     gst_adaptive_demux_stop_tasks (demux, FALSE);
++    use_prepared = demux->prepared_streams != NULL;
+   }
+ 
+   GST_ADAPTIVE_DEMUX_SEGMENT_LOCK (demux);
+@@ -1848,7 +1912,18 @@
+ 
+     GST_DEBUG_OBJECT (demux, "Calling subclass seek: %" GST_PTR_FORMAT, event);
+ 
+-    ret = demux_class->seek (demux, event);
++    if (use_prepared) {
++      /* The exposed streams have ended, and the prepared ones were about to
++       * replace them. So these have to seek, and they go on afterwards. */
++      GList *exposed_streams = demux->streams;
++
++      GST_INFO_OBJECT (demux, "Seeking in the prepared streams");
++      demux->streams = demux->prepared_streams;
++      ret = demux_class->seek (demux, event);
++      demux->streams = exposed_streams;
++    } else {
++      ret = demux_class->seek (demux, event);
++    }
+   }
+ 
+   if (!ret) {
+@@ -1871,6 +1946,8 @@
+   if (demux->next_streams) {
+     /* If the seek generated new streams, get them
+      * to preroll */
++    if (use_prepared)
++      gst_adaptive_demux_drop_prepared_streams (demux);
+     gst_adaptive_demux_prepare_streams (demux, FALSE);
+     gst_adaptive_demux_start_tasks (demux, TRUE);
+   } else {
+@@ -1885,7 +1962,9 @@
+     GST_ADAPTIVE_DEMUX_SEGMENT_UNLOCK (demux);
+ 
+     /* Restart the demux */
+-    gst_adaptive_demux_start_tasks (demux, FALSE);
++    if (use_prepared)
++      gst_adaptive_demux_reset_prepared_streams (demux);
++    gst_adaptive_demux_start_tasks (demux, use_prepared);
+   }
+ 
+   GST_MANIFEST_UNLOCK (demux);
+@@ -2397,6 +2476,14 @@
+ gst_adaptive_demux_handle_preroll (GstAdaptiveDemux * demux,
+     GstAdaptiveDemuxStream * stream)
+ {
++  /* A seek is sending its flush to the exposed streams. If they were replaced
++   * now, the EOS that ends them would get lost in the flush. The seek is about to
++   * cancel this stream, see gst_adaptive_demux_handle_seek_event() */
++  if (demux->priv->seek_flushing) {
++    GST_DEBUG_OBJECT (demux, "Not exposing pads during a seek");
++    return;
++  }
++
+   demux->priv->preroll_pending--;
+   if (demux->priv->preroll_pending == 0) {
+     /* That was the last one, time to release all streams
