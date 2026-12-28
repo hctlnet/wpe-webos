@@ -1,0 +1,126 @@
+Subject: key events of a remote control as HbbTV asks for them
+
+ETSI TS 102 796, table 12 and A.3.3: Back and the playback keys have the key codes of CE-HTML
+(VK_BACK 461, VK_PLAY 415, VK_PAUSE 19, VK_STOP 413, VK_REWIND 412, VK_FAST_FWD 417), and
+KeyboardEvent.code names the key although a remote control has no hardware key codes. There is a
+"keypress" for the keys that produce no character, too. Its keyCode is that of the key.
+
+--- a/Source/WebCore/dom/KeyboardEvent.cpp
++++ b/Source/WebCore/dom/KeyboardEvent.cpp
+@@ -208,6 +208,12 @@
+     if (type() == eventNames().keydownEvent || type() == eventNames().keyupEvent)
+         return windowsVirtualKeyCodeWithoutLocation(m_underlyingPlatformEvent->windowsVirtualKeyCode());
+ 
++#if PLATFORM(WPE)
++    // A key without a character (EventHandler.cpp): its key code is all that tells it from others
++    if (type() == eventNames().keypressEvent && m_underlyingPlatformEvent->text().isEmpty())
++        return keyCodeForKeyDown();
++#endif
++
+     return charCode();
+ }
+ 
+--- a/Source/WebCore/page/EventHandler.cpp
++++ b/Source/WebCore/page/EventHandler.cpp
+@@ -4391,8 +4391,19 @@
+ 
+     PlatformKeyboardEvent keyPressEvent = initialKeyEvent;
+     keyPressEvent.disambiguateKeyDownEvent(PlatformEvent::Type::Char, backwardCompatibilityMode);
+-    if (keyPressEvent.text().isEmpty())
++    if (keyPressEvent.text().isEmpty()) {
++#if PLATFORM(WPE)
++        // ETSI TS 102 796 A.3.3: "keypress" also for the keys that produce no character
++        if (keydownResult || initialKeyEvent.windowsVirtualKeyCode() <= 0)
++            return keydownResult;
++        auto keypress = KeyboardEvent::create(keyPressEvent, &frame->windowProxy());
++        keypress->setTarget(element.copyRef());
++        element->dispatchEvent(keypress);
++        return keypress->defaultPrevented() || keypress->defaultHandled();
++#else
+         return keydownResult;
++#endif
++    }
+ 
+     // webkit.org/b/305666: Emojis appear as Chinese characters in Google Docs
+     auto shouldAvoidDispatchingKeyPressEvent = [&] {
+--- a/Source/WebKit/Shared/wpe/WebEventFactoryWPE.cpp
++++ b/Source/WebKit/Shared/wpe/WebEventFactoryWPE.cpp
+@@ -31,7 +31,9 @@
+ #include <WebCore/FloatPoint.h>
+ #include <WebCore/Scrollbar.h>
+ #include <wpe/wpe-platform.h>
++#include <wtf/ASCIICType.h>
+ #include <wtf/MonotonicTime.h>
++#include <wtf/text/MakeString.h>
+ 
+ namespace WebKit {
+ 
+@@ -221,6 +223,18 @@
+         position, position, delta, wheelTicks, WebWheelEvent::Granularity::ScrollByPixelWheelEvent, phase, WebWheelEvent::Phase::None, hasPreciseScrollingDeltas);
+ }
+ 
++// The keys of a remote control come without a hardware key code. Their names in KeyboardEvent.code
++// are those of KeyboardEvent.key, apart from the digits (ETSI TS 102 796, table 12).
++static String codeStringForWPEKey(unsigned keycode, unsigned keyval)
++{
++    if (keycode)
++        return WebKeyboardEvent::keyCodeStringForWPEKeycode(keycode);
++    auto key = WebKeyboardEvent::keyValueStringForWPEKeyval(keyval);
++    if (key.length() == 1)
++        return isASCIIDigit(key[0]) ? makeString("Digit"_s, key) : "Unidentified"_s;
++    return key;
++}
++
+ WebKeyboardEvent WebEventFactory::createWebKeyboardEvent(WPEEvent* event, const String& text, bool isAutoRepeat)
+ {
+     auto type = wpe_event_get_event_type(event) == WPE_EVENT_KEYBOARD_KEY_DOWN ? WebEventType::KeyDown : WebEventType::KeyUp;
+@@ -229,7 +243,7 @@
+     return WebKeyboardEvent({ type, modifiersFromWPEModifiers(wpe_event_get_modifiers(event)), monotonicTimeForEvent(event) },
+         text.isNull() ? WebKeyboardEvent::singleCharacterStringForWPEKeyval(keyval) : text,
+         WebKeyboardEvent::keyValueStringForWPEKeyval(keyval),
+-        WebKeyboardEvent::keyCodeStringForWPEKeycode(keycode),
++        codeStringForWPEKey(keycode, keyval),
+         WebKeyboardEvent::keyIdentifierForWPEKeyval(keyval),
+         WebKeyboardEvent::windowsKeyCodeForWPEKeyval(keyval),
+         keyval, false, std::nullopt, std::nullopt, isAutoRepeat,
+--- a/Source/WebKit/Shared/wpe/WebKeyboardEventWPE.cpp
++++ b/Source/WebKit/Shared/wpe/WebKeyboardEventWPE.cpp
+@@ -1155,7 +1155,7 @@
+         return VK_RMENU; // (A5) Right MENU key
+ 
+     case WPE_KEY_Back:
+-        return VK_BROWSER_BACK; // VK_BROWSER_BACK (A6) Windows 2000/XP: Browser Back key
++        return 0x1CD; // VK_BACK of CE-HTML, as for the keys of a remote control below
+     case WPE_KEY_Forward:
+         return VK_BROWSER_FORWARD; // (A7) Windows 2000/XP: Browser Forward key
+     case WPE_KEY_Refresh:
+@@ -1179,7 +1179,7 @@
+     case WPE_KEY_AudioPrev:
+         return VK_MEDIA_PREV_TRACK; // (B1) Windows 2000/XP: Previous Track key
+     case WPE_KEY_AudioStop:
+-        return VK_MEDIA_STOP; // (B2) Windows 2000/XP: Stop Media key
++        return 0x19D; // VK_STOP of CE-HTML
+         // VK_MEDIA_PLAY_PAUSE (B3) Windows 2000/XP: Play/Pause Media key
+         // VK_LAUNCH_MAIL (B4) Windows 2000/XP: Start Mail key
+     case WPE_KEY_AudioMedia:
+@@ -1234,9 +1234,9 @@
+         // VK_OEM_8 (DF) Used for miscellaneous characters; it can vary by keyboard.
+         // VK_OEM_102 (E2) Windows 2000/XP: Either the angle bracket key or the backslash key on the RT 102-key keyboard
+     case WPE_KEY_AudioRewind:
+-        return 0xE3; // (E3) Android/GoogleTV: Rewind media key (Windows: VK_ICO_HELP Help key on 1984 Olivetti M24 deluxe keyboard)
++        return 0x19C; // VK_REWIND of CE-HTML; (E3) Android/GoogleTV: Rewind media key (Windows: VK_ICO_HELP Help key on 1984 Olivetti M24 deluxe keyboard)
+     case WPE_KEY_AudioForward:
+-        return 0xE4; // (E4) Android/GoogleTV: Fast forward media key  (Windows: VK_ICO_00 '00' key on 1984 Olivetti M24 deluxe keyboard)
++        return 0x1A1; // VK_FAST_FWD of CE-HTML; (E4) Android/GoogleTV: Fast forward media key  (Windows: VK_ICO_00 '00' key on 1984 Olivetti M24 deluxe keyboard)
+         // VK_PROCESSKEY (E5) Windows 95/98/Me, Windows NT 4.0, Windows 2000/XP: IME PROCESS key
+         // VK_PACKET (E7) Windows 2000/XP: Used to pass Unicode characters as if they were keystrokes. The VK_PACKET key is the low word of a 32-bit Virtual Key value used for non-keyboard input methods. For more information, see Remark in KEYBDINPUT,SendInput, WM_KEYDOWN, and WM_KEYUP
+         // VK_ATTN (F6) Attn key
+@@ -1244,7 +1244,7 @@
+         // VK_EXSEL (F8) ExSel key
+         // VK_EREOF (F9) Erase EOF key
+     case WPE_KEY_AudioPlay:
+-        return VK_PLAY; // VK_PLAY (FA) Play key
++        return 0x19F; // VK_PLAY of CE-HTML
+         // VK_ZOOM (FB) Zoom key
+         // VK_NONAME (FC) Reserved for future use
+         // VK_PA1 (FD) PA1 key

@@ -654,7 +654,8 @@ static void print_rss(void) {
 /* Keys                                                                     */
 /* ------------------------------------------------------------------------ */
 
-/* DOM keyCode -> WPE keyval for keys WebKit maps itself */
+/* DOM keyCode -> WPE keyval. WebKit gives the page the code back, and the names of
+ * KeyboardEvent.code (TS 102 796 table 12; WebKit patch 0022) */
 static guint keyval_for(int code) {
     switch (code) {
     case 37: return WPE_KEY_Left;
@@ -667,21 +668,6 @@ static guint keyval_for(int code) {
     case 32: return WPE_KEY_space;
     case 33: return WPE_KEY_Page_Up;
     case 34: return WPE_KEY_Page_Down;
-    /* WebKit maps the colour keysyms to 403-406 (key "ColorF0Red" ...) */
-    case 403: return WPE_KEY_Red;
-    case 404: return WPE_KEY_Green;
-    case 405: return WPE_KEY_Yellow;
-    case 406: return WPE_KEY_Blue;
-    default:
-        if (code >= 48 && code <= 57) return WPE_KEY_0 + (guint) (code - 48);
-        return 0;
-    }
-}
-
-static int g_native_all; /* test: also send the other codes as native events */
-
-static guint keyval_extra(int code) {
-    switch (code) {
     case 403: return WPE_KEY_Red;
     case 404: return WPE_KEY_Green;
     case 405: return WPE_KEY_Yellow;
@@ -692,32 +678,19 @@ static guint keyval_extra(int code) {
     case 413: return WPE_KEY_AudioStop;
     case 417: return WPE_KEY_AudioForward;
     case 412: return WPE_KEY_AudioRewind;
-    default: return 0;
+    default:
+        if (code >= 48 && code <= 57) return WPE_KEY_0 + (guint) (code - 48);
+        return 0;
     }
 }
 
 static void send_key(int code, int down) {
     guint kv = keyval_for(code);
-    if (!kv && g_native_all) kv = keyval_extra(code);
-    if (kv) {
-        WPEEvent *e = wpe_event_keyboard_new(down ? WPE_EVENT_KEYBOARD_KEY_DOWN : WPE_EVENT_KEYBOARD_KEY_UP, g_wview,
-                                             WPE_INPUT_SOURCE_KEYBOARD, (guint32) now_ms(), 0, 0, kv);
-        wpe_view_event(g_wview, e);
-        wpe_event_unref(e);
-        return;
-    }
-    /* VK_BACK 461 and the media keys (415, 19, 413, 417, 412): WebKit gives
-     * them other keyCodes (BrowserBack 166, MediaPlay 250) - synthetic event
-     * in the page with the HbbTV code (isTrusted false) */
-    char js[700];
-    snprintf(js, sizeof(js),
-             "(function(c,t){var e;try{e=new KeyboardEvent(t,{bubbles:true,cancelable:true,keyCode:c,which:c});}"
-             "catch(x){e=document.createEvent('Event');e.initEvent(t,true,true);}"
-             "if(e.keyCode!==c){try{Object.defineProperty(e,'keyCode',{get:function(){return c}});"
-             "Object.defineProperty(e,'which',{get:function(){return c}});}catch(x){}}"
-             "(document.activeElement||document.body||document).dispatchEvent(e);})(%d,'%s')",
-             code, down ? "keydown" : "keyup");
-    webkit_web_view_evaluate_javascript(g_view, js, -1, NULL, NULL, NULL, NULL, NULL);
+    if (!kv) return;
+    WPEEvent *e = wpe_event_keyboard_new(down ? WPE_EVENT_KEYBOARD_KEY_DOWN : WPE_EVENT_KEYBOARD_KEY_UP, g_wview,
+                                         WPE_INPUT_SOURCE_KEYBOARD, (guint32) now_ms(), 0, 0, kv);
+    wpe_view_event(g_wview, e);
+    wpe_event_unref(e);
 }
 
 /* Pointer (page coordinates) from TVF: the Magic Remote pointer, only for
@@ -1328,7 +1301,7 @@ static gboolean on_ctl(gint fd, GIOCondition cond, gpointer user) {
 static void usage(void) {
     fprintf(stderr, "tvf-web --fd N [--width W] [--height H] [--data-dir DIR] [--user-agent UA] [--media]\n"
                     "tvf-web --url URL --png FILE [--proxy URI] [--settle MS] [--timeout MS] [--js EXPR]\n"
-                    "        [--keys CODES|mX:Y|cX:Y|wD:X:Y] [--native-keys] [--user-script FILE] [--bg RRGGBB] [--user-agent UA]\n"
+                    "        [--keys CODES|mX:Y|cX:Y|wD:X:Y] [--user-script FILE] [--bg RRGGBB] [--user-agent UA]\n"
                     "        [--width W] [--height H] [--data-dir DIR]\n");
 }
 
@@ -1379,7 +1352,6 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--timeout") && v) t_timeout = atoi(argv[++i]);
         else if (!strcmp(a, "--bg") && v) t_bg = (uint32_t) strtoul(argv[++i], NULL, 16);
         else if (!strcmp(a, "--media")) media = 1;
-        else if (!strcmp(a, "--native-keys")) g_native_all = 1;
         else {
             usage();
             return 2;
