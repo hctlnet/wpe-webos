@@ -1,0 +1,282 @@
+Subject: seek only while the streams are connected to the sinks
+
+When the bitrate of an adaptive stream changes, playbin replaces the streams, and a seek at that
+moment gets lost or flushes only one of the sinks. Such a seek is repeated until it gets through.
+
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -176,6 +176,7 @@
+     , m_maxTimeLoadedAtLastDidLoadingProgress(MediaTime::zeroTime())
+     , m_drawTimer(RunLoop::mainSingleton(), "MediaPlayerPrivateGStreamer::DrawTimer"_s, this, &MediaPlayerPrivateGStreamer::repaint)
+     , m_eosTimerHandler(RunLoop::mainSingleton(), "MediaPlayerPrivateGStreamer::EOSTimer"_s, this, &MediaPlayerPrivateGStreamer::eosTimerFired)
++    , m_seekRetryTimer(RunLoop::mainSingleton(), "MediaPlayerPrivateGStreamer::SeekRetryTimer"_s, this, &MediaPlayerPrivateGStreamer::seekRetryTimerFired)
+ #if !RELEASE_LOG_DISABLED
+     , m_logger(player.mediaPlayerLogger())
+     , m_logIdentifier(player.mediaPlayerLogIdentifier())
+@@ -243,6 +244,8 @@
+     if (m_eosTimerHandler.isActive())
+         m_eosTimerHandler.stop();
+ 
++    m_seekRetryTimer.stop();
++
+     if (m_videoSink) {
+         GRefPtr<GstPad> videoSinkPad = adoptGRef(gst_element_get_static_pad(m_videoSink.get(), "sink"));
+         g_signal_handlers_disconnect_matched(videoSinkPad.get(), G_SIGNAL_MATCH_DATA, 0, 0, nullptr, nullptr, this);
+@@ -413,6 +416,8 @@
+     m_maxTimePlayed = MediaTime::zeroTime();
+     m_isSeeking = false;
+     m_isSeekPending = false;
++    m_seekRetryTimer.stop();
++    m_failedSeekAttempts = 0;
+     m_seekTarget = { };
+ 
+ #if ENABLE(ENCRYPTED_MEDIA)
+@@ -762,6 +767,169 @@
+     return promise;
+ }
+ 
++// An adaptive stream gets new pads when its bitrate changes. The legacy playbin releases the inputs of its sinks
++// together with the old pads. When the new ones are complete, it requests new inputs, one after the other, and it
++// connects these to the sinks when data has arrived at all of them.
++// Returns the input for each kind of stream, or none until they are all connected.
++std::optional<Vector<GRefPtr<GstPad>>> MediaPlayerPrivateGStreamer::sinkInputs() const
++{
++    if (!m_isLegacyPlaybin || isMediaSource())
++        return std::nullopt;
++
++    GRefPtr playsink = adoptGRef(gst_bin_get_by_name(GST_BIN_CAST(m_pipeline.get()), "playsink"));
++    if (!playsink)
++        return std::nullopt;
++
++    int videoStreams = 0;
++    int audioStreams = 0;
++    unsigned flags = 0;
++    g_object_get(m_pipeline.get(), "n-video", &videoStreams, "n-audio", &audioStreams, "flags", &flags, nullptr);
++    bool needsVideo = videoStreams && (flags & (getGstPlayFlag("video") | getGstPlayFlag("native-video")));
++    bool needsAudio = audioStreams && (flags & (getGstPlayFlag("audio") | getGstPlayFlag("native-audio")));
++
++    Vector<GRefPtr<GstPad>> pads;
++    gst_element_foreach_sink_pad(playsink.get(), +[](GstElement*, GstPad* pad, gpointer userData) -> gboolean {
++        GRefPtr target = GST_IS_GHOST_PAD(pad) ? adoptGRef(gst_ghost_pad_get_target(GST_GHOST_PAD_CAST(pad))) : nullptr;
++        if (target && gst_pad_is_linked(pad))
++            static_cast<Vector<GRefPtr<GstPad>>*>(userData)->append(pad);
++        return TRUE;
++    }, &pads);
++
++    Vector<GRefPtr<GstPad>> inputs;
++    auto addInput = [&](const char* prefix) {
++        auto index = pads.findIf([&](auto& pad) {
++            return g_str_has_prefix(GST_PAD_NAME(pad.get()), prefix);
++        });
++        if (index == notFound)
++            return false;
++        inputs.append(pads[index]);
++        return true;
++    };
++    if ((needsVideo && !addInput("video")) || (needsAudio && !addInput("audio")))
++        inputs.clear();
++    return inputs;
++}
++
++bool MediaPlayerPrivateGStreamer::isReplacingStreams() const
++{
++    auto inputs = sinkInputs();
++    return inputs && inputs->isEmpty();
++}
++
++// While the streams are being replaced, a seek does not get from the sinks to the demuxer. If they are replaced
++// while the seek is on its way, the demuxer already flushes the new streams, which are not connected to the sinks
++// yet: these keep what they have of the old position, or they get the start of the flush but never its end. Then
++// the seek has to be repeated. It can be told from the inputs, which are not the same any more, or from a flush that
++// has got to one of the sinks only. (Not every demuxer flushes before it returns, so without any flush all is well.)
++// A sink that waits for the end of a flush does not let any seek through, so that flush has to be ended first.
++bool MediaPlayerPrivateGStreamer::seekUnlessReplacingStreams(const SeekTarget& target, float rate)
++{
++    auto inputs = sinkInputs();
++    if (!inputs)
++        return doSeek(target, rate);
++    if (inputs->isEmpty())
++        return false;
++
++    auto sinkPadForInput = [&](auto& input) -> GRefPtr<GstPad> {
++        auto& sink = g_str_has_prefix(GST_PAD_NAME(input.get()), "video") ? m_videoSink : m_audioSink;
++        return sink ? adoptGRef(gst_element_get_static_pad(sink.get(), "sink")) : nullptr;
++    };
++
++    for (auto& input : *inputs) {
++        GRefPtr pad = sinkPadForInput(input);
++        if (!pad || !GST_PAD_IS_FLUSHING(pad.get()))
++            continue;
++        GST_DEBUG_OBJECT(pipeline(), "[Seek] ending the flush of %" GST_PTR_FORMAT, input.get());
++        gst_pad_send_event(input.get(), gst_event_new_flush_start());
++        gst_pad_send_event(input.get(), gst_event_new_flush_stop(TRUE));
++    }
++
++    class FlushCounter : public ThreadSafeRefCounted<FlushCounter> {
++    public:
++        std::atomic<unsigned> count { 0 };
++    };
++    Ref flushedSinks = adoptRef(*new FlushCounter);
++    Vector<std::pair<GRefPtr<GstPad>, gulong>> probes;
++    for (auto& input : *inputs) {
++        GRefPtr pad = sinkPadForInput(input);
++        if (!pad)
++            continue;
++        auto probe = gst_pad_add_probe(pad.get(), GST_PAD_PROBE_TYPE_EVENT_FLUSH, +[](GstPad*, GstPadProbeInfo* info, gpointer userData) -> GstPadProbeReturn {
++            if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_FLUSH_STOP)
++                static_cast<FlushCounter*>(userData)->count++;
++            return GST_PAD_PROBE_OK;
++        }, &Ref { flushedSinks }.leakRef(), +[](gpointer userData) {
++            static_cast<FlushCounter*>(userData)->deref();
++        });
++        probes.append({ WTF::move(pad), probe });
++    }
++
++    bool result = doSeek(target, rate);
++
++    for (auto& [pad, probe] : probes)
++        gst_pad_remove_probe(pad.get(), probe);
++    unsigned flushed = flushedSinks->count;
++    return result && sinkInputs() == inputs && (!flushed || flushed == probes.size());
++}
++
++// The demuxer refuses to seek while it exposes new pads, and seekUnlessReplacingStreams() fails until these are
++// connected to the sinks. There is no message for the end of this that also comes while the sinks are paused. So
++// keep the seek pending and try again until it gets through. A seek that fails for another reason is given up after
++// a few attempts.
++bool MediaPlayerPrivateGStreamer::retrySeekLater()
++{
++    static constexpr unsigned maxFailedAttempts = 10;
++    static constexpr Seconds retryInterval = 20_ms;
++
++    // Without a promise, nobody waits for this seek any more, for instance because it has ended the playback.
++    if (!m_isLegacyPlaybin || isMediaSource() || !m_seekPromise)
++        return false;
++
++    if (!isReplacingStreams() && ++m_failedSeekAttempts > maxFailedAttempts) {
++        m_failedSeekAttempts = 0;
++        return false;
++    }
++
++    GST_DEBUG_OBJECT(pipeline(), "[Seek] not possible right now, trying again");
++    m_isSeeking = true;
++    m_isSeekPending = true;
++    m_seekRetryTimer.startOneShot(retryInterval);
++    return true;
++}
++
++void MediaPlayerPrivateGStreamer::seekRetryTimerFired()
++{
++    // Do not wait for the end of a state change here: sinks that got only the start of a flush never preroll, and
++    // it takes the next seek to get them out of that.
++    if (m_isSeekPending && !m_didErrorOccur && m_currentState >= GST_STATE_PAUSED)
++        commitPendingSeek();
++}
++
++void MediaPlayerPrivateGStreamer::commitPendingSeek()
++{
++    RefPtr player = m_player.get();
++    if (!player)
++        return;
++
++    GST_DEBUG_OBJECT(pipeline(), "[Seek] committing pending seek to %s", toString(m_seekTarget.time).utf8().data());
++    m_isSeekPending = false;
++    m_isSeeking = seekUnlessReplacingStreams(m_seekTarget, player->rate());
++    if (!m_isSeeking && retrySeekLater())
++        return;
++
++    bool wasLoopRestart = std::exchange(m_isLoopRestartSeekPending, false);
++    if (!m_isSeeking) {
++        invalidateCachedPosition();
++        GST_DEBUG_OBJECT(pipeline(), "[Seek] seeking to %s failed", toString(m_seekTarget.time).utf8().data());
++        if (auto seekPromise = std::exchange(m_seekPromise, std::nullopt))
++            seekPromise->reject(PlatformMediaError::InvalidState);
++    } else if (wasLoopRestart) {
++        // A non-flushing segment seek has no async re-preroll to complete it, so finish the
++        // seek now; otherwise its promise and the "seeked" event would never fire.
++        finishSeek();
++    }
++}
++
+ bool MediaPlayerPrivateGStreamer::prepareSeek(const SeekTarget& target)
+ {
+     RefPtr player = m_player.get();
+@@ -798,11 +966,12 @@
+         }
+     } else {
+         // We can seek now.
+-        if (!doSeek(target, player->rate())) {
+-            GST_DEBUG_OBJECT(pipeline(), "[Seek] seeking to %s failed", toString(target.time).utf8().data());
+-            return false;
+-        }
+-        if (std::exchange(m_isLoopRestartSeekPending, false)) {
++        if (!seekUnlessReplacingStreams(target, player->rate())) {
++            if (!retrySeekLater()) {
++                GST_DEBUG_OBJECT(pipeline(), "[Seek] seeking to %s failed", toString(target.time).utf8().data());
++                return false;
++            }
++        } else if (std::exchange(m_isLoopRestartSeekPending, false)) {
+             // A seamless loop restart is a non-flushing segment seek with no async re-preroll to
+             // complete it, so finish it now; otherwise the seek promise and "seeked" never fire.
+             finishSeek();
+@@ -2965,6 +3134,7 @@
+ 
+ void MediaPlayerPrivateGStreamer::finishSeek()
+ {
++    m_failedSeekAttempts = 0;
+     GST_DEBUG_OBJECT(pipeline(), "[Seek] seeked to %s", toString(m_seekTarget.time).utf8().data());
+ #if ENABLE(MEDIA_TELEMETRY)
+     MediaTelemetryReport::singleton().reportPlaybackState(MediaTelemetryReport::AVPipelineState::SeekDone,
+@@ -3209,18 +3379,9 @@
+     if (getStateResult == GST_STATE_CHANGE_SUCCESS && m_currentState >= GST_STATE_PAUSED) {
+         updatePlaybackRate();
+         if (player && m_isSeekPending) {
+-            GST_DEBUG_OBJECT(pipeline(), "[Seek] committing pending seek to %s", toString(m_seekTarget.time).utf8().data());
+-            m_isSeekPending = false;
+-            m_isSeeking = doSeek(m_seekTarget, player->rate());
+-            bool wasLoopRestart = std::exchange(m_isLoopRestartSeekPending, false);
+-            if (!m_isSeeking) {
+-                invalidateCachedPosition();
+-                GST_DEBUG_OBJECT(pipeline(), "[Seek] seeking to %s failed", toString(m_seekTarget.time).utf8().data());
+-            } else if (wasLoopRestart) {
+-                // A non-flushing segment seek has no async re-preroll to complete it, so finish the
+-                // seek now; otherwise its promise and the "seeked" event would never fire.
+-                finishSeek();
+-            }
++            // Unless the timer is about to do that
++            if (!m_seekRetryTimer.isActive())
++                commitPendingSeek();
+         } else if (m_isSeeking && !(state == GST_STATE_PLAYING && pending == GST_STATE_PAUSED))
+             finishSeek();
+     }
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+@@ -338,6 +338,7 @@
+     static void muteChangedCallback(MediaPlayerPrivateGStreamer*);
+ 
+     void eosTimerFired();
++    void seekRetryTimerFired();
+ 
+     template <typename TrackPrivateType> void notifyPlayerOfTrack();
+ 
+@@ -347,6 +348,11 @@
+     virtual bool doSeek(const SeekTarget&, float rate, bool isAsync = false, bool isSegment = false);
+     void invalidateCachedPosition() const;
+     bool prepareSeek(const SeekTarget&);
++    std::optional<Vector<GRefPtr<GstPad>>> sinkInputs() const;
++    bool isReplacingStreams() const;
++    bool seekUnlessReplacingStreams(const SeekTarget&, float rate);
++    bool retrySeekLater();
++    void commitPendingSeek();
+ 
+     static void sourceSetupCallback(MediaPlayerPrivateGStreamer*, GstElement*);
+ 
+@@ -610,6 +616,8 @@
+     Lock m_drawLock;
+     RunLoop::Timer m_drawTimer WTF_GUARDED_BY_LOCK(m_drawLock);
+     RunLoop::Timer m_eosTimerHandler;
++    RunLoop::Timer m_seekRetryTimer;
++    unsigned m_failedSeekAttempts { 0 };
+ #if USE(COORDINATED_GRAPHICS)
+     RefPtr<CoordinatedPlatformLayerBufferProxy> m_contentsBufferProxy;
+ #endif

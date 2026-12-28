@@ -1,0 +1,92 @@
+Subject: adaptivedemux: do not wait for a playlist when a pad is linked
+
+The RECONFIGURE event comes from the thread that links the sinks, with their locks taken. It
+waited for the manifest_lock, which the updates task holds during a download. If the source
+element needs a thread for its data that waits for the sinks, nothing moved any more.
+
+--- a/gst-libs/gst/adaptivedemux/gstadaptivedemux.c
++++ b/gst-libs/gst/adaptivedemux/gstadaptivedemux.c
+@@ -1974,6 +1974,40 @@
+   return ret;
+ }
+ 
++/* The pad has been linked: goes on with the download for it if that has stopped
++ * because it was not. Returns FALSE if no stream has this pad.
++ * must be called with manifest_lock taken */
++static gboolean
++gst_adaptive_demux_restart_unlinked (GstAdaptiveDemux * demux, GstPad * pad)
++{
++  GstAdaptiveDemuxStream *stream;
++
++  stream = gst_adaptive_demux_find_stream_for_pad (demux, pad);
++  if (!stream)
++    return FALSE;
++
++  if (!stream->cancelled && gst_adaptive_demux_is_running (demux) &&
++      stream->last_ret == GST_FLOW_NOT_LINKED) {
++    stream->last_ret = GST_FLOW_OK;
++    stream->restart_download = TRUE;
++    stream->need_header = TRUE;
++    stream->discont = TRUE;
++    GST_DEBUG_OBJECT (stream->pad, "Restarting download loop");
++    gst_task_start (stream->download_task);
++  }
++  return TRUE;
++}
++
++static void
++gst_adaptive_demux_restart_later (GstElement * element, gpointer pad)
++{
++  GstAdaptiveDemux *demux = GST_ADAPTIVE_DEMUX_CAST (element);
++
++  GST_MANIFEST_LOCK (demux);
++  gst_adaptive_demux_restart_unlinked (demux, pad);
++  GST_MANIFEST_UNLOCK (demux);
++}
++
+ static gboolean
+ gst_adaptive_demux_src_event (GstPad * pad, GstObject * parent,
+     GstEvent * event)
+@@ -2001,26 +2035,27 @@
+       return ret;
+     }
+     case GST_EVENT_RECONFIGURE:{
+-      GstAdaptiveDemuxStream *stream;
++      gboolean known;
+ 
+-      GST_MANIFEST_LOCK (demux);
+-      stream = gst_adaptive_demux_find_stream_for_pad (demux, pad);
+-
+-      if (stream) {
+-        if (!stream->cancelled && gst_adaptive_demux_is_running (demux) &&
+-            stream->last_ret == GST_FLOW_NOT_LINKED) {
+-          stream->last_ret = GST_FLOW_OK;
+-          stream->restart_download = TRUE;
+-          stream->need_header = TRUE;
+-          stream->discont = TRUE;
+-          GST_DEBUG_OBJECT (stream->pad, "Restarting download loop");
+-          gst_task_start (stream->download_task);
+-        }
++      /* The event comes from the thread that links the sinks, with their locks
++       * taken. Playlists are downloaded with the manifest_lock taken, and the
++       * source element may need a thread for its data that waits for the sinks
++       * (the main thread in WebKitGTK and WPE). So do not wait for the lock
++       * here, let another thread do that. */
++      if (!g_rec_mutex_trylock (GST_MANIFEST_GET_LOCK (demux))) {
++        gst_element_call_async (GST_ELEMENT_CAST (demux),
++            gst_adaptive_demux_restart_later, gst_object_ref (pad),
++            gst_object_unref);
+         gst_event_unref (event);
+-        GST_MANIFEST_UNLOCK (demux);
+         return TRUE;
+       }
++      known = gst_adaptive_demux_restart_unlinked (demux, pad);
+       GST_MANIFEST_UNLOCK (demux);
++
++      if (known) {
++        gst_event_unref (event);
++        return TRUE;
++      }
+     }
+       break;
+     case GST_EVENT_LATENCY:{

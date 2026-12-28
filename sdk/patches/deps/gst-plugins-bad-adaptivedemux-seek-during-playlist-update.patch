@@ -1,0 +1,117 @@
+Subject: adaptivedemux: do not wait for a playlist in a seek
+
+The updates task downloads a playlist with the manifest_lock taken. A seek waited for this
+lock, in WebKit on the very thread that the download needs for its data, so both stopped for
+good. Now the seek cancels the download, and the task repeats it afterwards.
+
+--- a/gst-libs/gst/adaptivedemux/gstadaptivedemux.c
++++ b/gst-libs/gst/adaptivedemux/gstadaptivedemux.c
+@@ -148,6 +148,9 @@
+ #define GST_API_LOCK(d)   g_mutex_lock (GST_API_GET_LOCK (d));
+ #define GST_API_UNLOCK(d) g_mutex_unlock (GST_API_GET_LOCK (d));
+ 
++/* How long the updates task waits before it looks whether a seek is over */
++#define SEEK_RUNNING_RETRY_INTERVAL (10 * GST_MSECOND)
++
+ #define GST_ADAPTIVE_DEMUX_SEGMENT_GET_LOCK(d) (&GST_ADAPTIVE_DEMUX_CAST(d)->priv->segment_lock)
+ #define GST_ADAPTIVE_DEMUX_SEGMENT_LOCK(d) g_mutex_lock (GST_ADAPTIVE_DEMUX_SEGMENT_GET_LOCK (d))
+ #define GST_ADAPTIVE_DEMUX_SEGMENT_UNLOCK(d) g_mutex_unlock (GST_ADAPTIVE_DEMUX_SEGMENT_GET_LOCK (d))
+@@ -179,6 +182,8 @@
+   /* used only from updates_task, no need to protect it */
+   gint update_failed_count;
+ 
++  gint seeks_running;           /* MT safe */
++
+   guint32 segment_seqnum;       /* protected by manifest_lock */
+ 
+   /* main lock used to protect adaptive demux and all its streams.
+@@ -1554,6 +1559,27 @@
+                               GST_SEEK_FLAG_SNAP_AFTER | \
+                               GST_SEEK_FLAG_SNAP_NEAREST))
+ 
++/* Takes the manifest_lock for a seek.
++ *
++ * Playlists are downloaded with the manifest_lock taken, and the seek can come
++ * from the very thread that the source element needs for its data (the main
++ * thread in WebKitGTK and WPE). Waiting for the lock would then never end, so
++ * stop the download instead. The updates task repeats it after the seek. */
++static void
++gst_adaptive_demux_lock_manifest_for_seek (GstAdaptiveDemux * demux)
++{
++  gboolean cancelled = FALSE;
++
++  while (!g_rec_mutex_trylock (GST_MANIFEST_GET_LOCK (demux))) {
++    gst_uri_downloader_cancel (demux->downloader);
++    cancelled = TRUE;
++    g_usleep (1000);
++  }
++
++  if (cancelled)
++    gst_uri_downloader_reset (demux->downloader);
++}
++
+ static gboolean
+ gst_adaptive_demux_handle_seek_event (GstAdaptiveDemux * demux, GstPad * pad,
+     GstEvent * event)
+@@ -1573,7 +1599,7 @@
+   GST_INFO_OBJECT (demux, "Received seek event");
+ 
+   GST_API_LOCK (demux);
+-  GST_MANIFEST_LOCK (demux);
++  gst_adaptive_demux_lock_manifest_for_seek (demux);
+ 
+   gst_event_parse_seek (event, &rate, &format, &flags, &start_type, &start,
+       &stop_type, &stop);
+@@ -1742,7 +1768,7 @@
+     gst_event_set_seqnum (fevent, seqnum);
+     GST_MANIFEST_UNLOCK (demux);
+     gst_adaptive_demux_push_src_event (demux, fevent);
+-    GST_MANIFEST_LOCK (demux);
++    gst_adaptive_demux_lock_manifest_for_seek (demux);
+ 
+     gst_adaptive_demux_stop_tasks (demux, FALSE);
+   } else if ((rate > 0 && start_type != GST_SEEK_TYPE_NONE) ||
+@@ -1882,6 +1908,7 @@
+   switch (event->type) {
+     case GST_EVENT_SEEK:
+     {
++      gboolean ret;
+       guint32 seqnum = gst_event_get_seqnum (event);
+       if (seqnum == demux->priv->segment_seqnum) {
+         GST_LOG_OBJECT (pad,
+@@ -1889,7 +1916,10 @@
+         gst_event_unref (event);
+         return TRUE;
+       }
+-      return gst_adaptive_demux_handle_seek_event (demux, pad, event);
++      g_atomic_int_inc (&demux->priv->seeks_running);
++      ret = gst_adaptive_demux_handle_seek_event (demux, pad, event);
++      g_atomic_int_add (&demux->priv->seeks_running, -1);
++      return ret;
+     }
+     case GST_EVENT_RECONFIGURE:{
+       GstAdaptiveDemuxStream *stream;
+@@ -4098,11 +4128,23 @@
+ 
+     GST_MANIFEST_LOCK (demux);
+ 
++    /* A seek needs the manifest_lock, and gives it up in between */
++    if (g_atomic_int_get (&demux->priv->seeks_running) > 0) {
++      next_update = gst_adaptive_demux_get_monotonic_time (demux)
++          + SEEK_RUNNING_RETRY_INTERVAL;
++      continue;
++    }
++
+     GST_DEBUG_OBJECT (demux, "Updating playlist");
+ 
+     ret = gst_adaptive_demux_update_manifest (demux);
+ 
+     if (ret == GST_FLOW_EOS) {
++    } else if (ret != GST_FLOW_OK
++        && g_atomic_int_get (&demux->priv->seeks_running) > 0) {
++      GST_DEBUG_OBJECT (demux, "Update stopped by a seek, repeating it");
++      next_update = gst_adaptive_demux_get_monotonic_time (demux)
++          + SEEK_RUNNING_RETRY_INTERVAL;
+     } else if (ret != GST_FLOW_OK) {
+       /* update_failed_count is used only here, no need to protect it */
+       demux->priv->update_failed_count++;
