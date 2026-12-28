@@ -1150,13 +1150,23 @@ static int create_view(const char *data_dir, const char *ua, int media) {
     if (data_dir && *data_dir) {
         char *d = g_build_filename(data_dir, "data", NULL), *c = g_build_filename(data_dir, "cache", NULL);
         g_session = webkit_network_session_new(d, c);
+        /* WebKit keeps cookies in memory only unless it gets a file for them.
+         * An HbbTV page has to find its cookies again after a restart, for
+         * example the answer to its cookie question (TS 102 796, 10.2.1) */
+        char *jar = g_build_filename(d, "cookies.sqlite", NULL);
+        g_mkdir_with_parents(d, 0700);
+        webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(g_session), jar,
+                                                     WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
+        g_free(jar);
         g_free(d);
         g_free(c);
     } else
         g_session = webkit_network_session_new_ephemeral();
     webkit_network_session_set_tls_errors_policy(g_session, WEBKIT_TLS_ERRORS_POLICY_FAIL);
     WebKitWebContext *ctx = webkit_web_context_new();
-    webkit_web_context_set_cache_model(ctx, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
+    /* TS 102 796 7.3.2.6 and 10.2.1 ask for an HTTP cache of at least 10 MB. With this model WebKit
+     * uses 20 to 75 MB, depending on the free space (the pages in memory are off, see below) */
+    webkit_web_context_set_cache_model(ctx, WEBKIT_CACHE_MODEL_DOCUMENT_BROWSER);
 
     WebKitSettings *s = webkit_settings_new();
     if (ua && *ua) webkit_settings_set_user_agent(s, ua);
