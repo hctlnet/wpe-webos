@@ -30,9 +30,9 @@ docker run --rm --network host -e TVF_SINK_DUMP=/o/dump -v "$Q:/b:ro" -v "$T:/t:
 echo "== Seite"
 grep '^\[console\]' "$C/mse.log" | grep -v 'paused=true rs=4' | sed 's/^\[console\] log //' | head -40
 echo "== Sinks"
-grep -E '^\[tvfsink\] [a-z]+ (-> |rectangle|volume|mute|EOS|segment|FEHLER|ERROR)' "$C/mse.log" || true
+grep -E '^\[tvfsink\] [a-z]+ (-> |rectangle|volume|mute|EOS|segment|ERROR)' "$C/mse.log" || true
 expect "$C/mse.log" 'avc1.64001f true' '[mse] event playing' '[mse] event ended t=20' '[mse] event seeked t=12' \
-    '[tvfsink] video rectangle 100,100,640,360' '[tvfsink] video EOS nach 500 Puffern'
+    '[tvfsink] video rectangle 100,100,640,360' '[tvfsink] video EOS after 500 buffers'
 command -v ffmpeg > /dev/null || exit 0
 echo "== Vergleich mit der Quelle"
 v=$C/dump/tvf-video-1.h264

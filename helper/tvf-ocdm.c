@@ -267,7 +267,7 @@ static void on_event(uint32_t type, rd *r) {
             /* WebKit: "<type>:Type:" in front tells it the message type */
             size_t n = (size_t) ml + 7;
             if (n > 0xffff) {
-                lg("%s: Nachricht zu gross (%u Bytes)", s->sid, ml);
+                lg("%s: message too large (%u bytes)", s->sid, ml);
             } else {
                 uint8_t *b = malloc(n + 1); /* snprintf ends its text with a 0 */
                 char url0[512];
@@ -275,7 +275,7 @@ static void on_event(uint32_t type, rd *r) {
                 if (b) {
                     snprintf((char *) b, 8, "%u:Type:", mtype > 9 ? 0 : mtype);
                     memcpy(b + 7, msg, ml);
-                    lg("%s: Nachricht Typ %u, %u Bytes", s->sid, mtype, ml);
+                    lg("%s: message type %u, %u bytes", s->sid, mtype, ml);
                     cb.process_challenge_callback(s, user, url0, b, (uint16_t) n);
                     free(b);
                 }
@@ -306,7 +306,7 @@ static void on_event(uint32_t type, rd *r) {
         s->activity = 1;
         pthread_cond_broadcast(&G.cond); /* opencdm_get_system_session */
         pthread_mutex_unlock(&G.lock);
-        lg("%s: %d Schluessel", s->sid, n);
+        lg("%s: %d keys", s->sid, n);
         for (int i = 0; i < n; i++)
             if (cb.key_update_callback) cb.key_update_callback(s, user, ids[i], lens[i]);
         if (cb.keys_updated_callback) cb.keys_updated_callback(s, user);
@@ -317,7 +317,7 @@ static void on_event(uint32_t type, rd *r) {
         char text[512];
         snprintf(text, sizeof(text), "%.*s", (int) tl, t ? (const char *) t : "");
         pthread_mutex_unlock(&G.lock);
-        lg("%s: Fehler %s", s->sid, text);
+        lg("%s: error %s", s->sid, text);
         if (cb.error_message_callback) cb.error_message_callback(s, user, text);
         pthread_mutex_lock(&G.lock);
     } else if (type == R_CLOSED) {
@@ -330,7 +330,7 @@ static void on_event(uint32_t type, rd *r) {
             lens[i] = s->keys[i].len;
         }
         pthread_mutex_unlock(&G.lock);
-        lg("%s: vom CDM geschlossen", s->sid);
+        lg("%s: closed by the CDM", s->sid);
         for (int i = 0; i < n; i++)
             if (cb.key_update_callback) cb.key_update_callback(s, user, ids[i], lens[i]);
         if (n && cb.keys_updated_callback) cb.keys_updated_callback(s, user);
@@ -371,7 +371,7 @@ static void *reader_main(void *arg) {
         }
         free(b);
     }
-    lg("Verbindung zu TVF beendet");
+    lg("connection to TVF closed");
     pthread_mutex_lock(&G.wlock);
     pthread_mutex_lock(&G.lock);
     if (G.fd == fd) G.fd = -1;
@@ -402,7 +402,7 @@ static int ensure_conn_locked(void) {
         al = sizeof(a);
     }
     if (connect(fd, (struct sockaddr *) &a, al) != 0) {
-        lg("TVF nicht erreichbar (%s): %s", name, strerror(errno));
+        lg("TVF cannot be reached (%s): %s", name, strerror(errno));
         close(fd);
         return 0;
     }
@@ -422,7 +422,7 @@ static int ensure_conn_locked(void) {
         ok = 0;
     }
     pthread_attr_destroy(&at);
-    if (ok) lg("mit TVF verbunden");
+    if (ok) lg("connected to TVF");
     return ok;
 }
 
@@ -439,7 +439,7 @@ static uint32_t request(uint32_t type, GByteArray *a, int timeout_ms, char *text
     pthread_mutex_lock(&G.lock);
     if (!ensure_conn_locked()) {
         pthread_mutex_unlock(&G.lock);
-        if (text) snprintf(text, tn, "TVF nicht verbunden");
+        if (text) snprintf(text, tn, "not connected to TVF");
         return 1;
     }
     p.req = G.next_req++;
@@ -466,7 +466,7 @@ static uint32_t request(uint32_t type, GByteArray *a, int timeout_ms, char *text
         }
     pthread_mutex_unlock(&G.lock);
     if (!p.done) {
-        if (text) snprintf(text, tn, "%s", sent ? "keine Antwort von TVF" : "TVF getrennt");
+        if (text) snprintf(text, tn, "%s", sent ? "no answer from TVF" : "TVF has gone");
         return 1;
     }
     if (text) snprintf(text, tn, "%s", p.text);
@@ -489,7 +489,7 @@ OpenCDMError opencdm_is_type_supported(const char keySystem[], const char mimeTy
     char t[128];
     uint32_t st = request(D_QUERY, a, 5000, t, sizeof(t));
     g_byte_array_unref(a);
-    lg("%s \"%s\": %s%s%s", keySystem, mimeType ? mimeType : "", st == 0 ? "ja" : "nein", t[0] ? " - " : "", t);
+    lg("%s \"%s\": %s%s%s", keySystem, mimeType ? mimeType : "", st == 0 ? "yes" : "no", t[0] ? " - " : "", t);
     return st == 0 ? ERROR_NONE : ERROR_KEYSYSTEM_NOT_SUPPORTED;
 }
 
@@ -535,7 +535,7 @@ OpenCDMError opencdm_system_set_server_certificate(struct OpenCDMSystem *system,
     char t[256];
     uint32_t st = request(D_CERT, a, 15000, t, sizeof(t));
     g_byte_array_unref(a);
-    if (st) lg("Serverzertifikat abgelehnt: %s", t);
+    if (st) lg("server certificate rejected: %s", t);
     return st ? ERROR_FAIL : ERROR_NONE;
 }
 
@@ -579,12 +579,12 @@ OpenCDMError opencdm_construct_session(struct OpenCDMSystem *system, const Licen
         s->silent = 1;
         session_unref_locked(s);
         pthread_mutex_unlock(&G.lock);
-        lg("Sitzung (%s, %s) abgelehnt: %s", system->ks, initDataType ? initDataType : "-", t);
+        lg("session (%s, %s) rejected: %s", system->ks, initDataType ? initDataType : "-", t);
         return st == ERROR_KEYSYSTEM_NOT_SUPPORTED ? ERROR_KEYSYSTEM_NOT_SUPPORTED : ERROR_FAIL;
     }
     snprintf(s->sid, sizeof(s->sid), "%s", t);
     pthread_mutex_unlock(&G.lock);
-    lg("Sitzung %s (%s)", s->sid, system->ks);
+    lg("session %s (%s)", s->sid, system->ks);
     *session = s;
     return ERROR_NONE;
 }
@@ -631,7 +631,7 @@ OpenCDMError opencdm_session_load(struct OpenCDMSession *session) {
     uint32_t st = request(D_LOAD, a, 25000, t, sizeof(t));
     g_byte_array_unref(a);
     if (st) {
-        lg("%s: Laden fehlgeschlagen: %s", session->sid, t);
+        lg("%s: loading failed: %s", session->sid, t);
         return ERROR_INVALID_SESSION;
     }
     settle_quiet(session);
@@ -651,7 +651,7 @@ OpenCDMError opencdm_session_update(struct OpenCDMSession *session, const uint8_
     uint32_t st = request(D_UPDATE, a, 25000, t, sizeof(t));
     g_byte_array_unref(a);
     if (st) {
-        lg("%s: Lizenz abgelehnt: %s", session->sid, t);
+        lg("%s: licence rejected: %s", session->sid, t);
         return ERROR_FAIL;
     }
     settle_quiet(session);

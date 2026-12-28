@@ -811,12 +811,12 @@ static gboolean test_finish(gpointer user) {
     t_done_src = 0;
     if (t_png && t_frame) {
         long opaque = write_png(t_png, t_frame, g_w, g_h, t_bg);
-        printf("PNG %s: %d Bilder, %ld von %d Pixeln nicht transparent\n", t_png, t_frames, opaque, g_w * g_h);
+        printf("PNG %s: %d frames, %ld of %d pixels not transparent\n", t_png, t_frames, opaque, g_w * g_h);
         if (t_frame_max && t_max_vis > 0) {
             char mp[PATH_MAX];
             snprintf(mp, sizeof(mp), "%.*s-max.png", (int) (strlen(t_png) > 4 ? strlen(t_png) - 4 : strlen(t_png)), t_png);
             long o2 = write_png(mp, t_frame_max, g_w, g_h, t_bg);
-            printf("PNG %s: sichtbarstes Bild nach %.0f ms, %ld Pixel nicht transparent\n", mp, t_max_at, o2);
+            printf("PNG %s: most visible frame after %.0f ms, %ld pixels not transparent\n", mp, t_max_at, o2);
         }
     }
     printf("erstes Bild %.0f ms, geladen %.0f ms\n", t_first_frame, t_loaded);
@@ -1335,7 +1335,7 @@ static gboolean on_ctl(gint fd, GIOCondition cond, gpointer user) {
             handle_cmd(j);
             cJSON_Delete(j);
         } else if (g_inbuf->str[0])
-            fprintf(stderr, "[tvf-web] kein JSON: %.80s\n", g_inbuf->str);
+            fprintf(stderr, "[tvf-web] not JSON: %.80s\n", g_inbuf->str);
         g_string_erase(g_inbuf, 0, nl - g_inbuf->str + 1);
     }
     return G_SOURCE_CONTINUE;
@@ -1442,7 +1442,7 @@ int main(int argc, char **argv) {
     if (t_script) {
         gchar *js = NULL;
         if (g_file_get_contents(t_script, &js, NULL, NULL)) add_user_script(js);
-        else fprintf(stderr, "[tvf-web] Skript %s nicht lesbar\n", t_script);
+        else fprintf(stderr, "[tvf-web] cannot read the script %s\n", t_script);
         g_free(js);
     }
     if (g_ctl >= 0) {
