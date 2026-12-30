@@ -55,10 +55,9 @@ ares-novacom -d <tv> --run 'mkdir -p /media/developer/temp/tvf-web && cd /media/
   sh tvtest.sh run orf http://orfhbbtv.orf.at/orf/redbutton/index.html --keys 403 --settle 12000'
 ```
 
-For TVF a bundle (e.g. `sdk/out/tvf-web-sdk-media-armhf`) is its own package: TVF's
-`./package-web.sh <bundle>` makes `com.lsd.tvf.web_<version>_all.ipk` (bundle under `bundle/`, hidden in
-the launcher), `ares-install` puts it next to TVF, which finds it there (start parameter `webBundle`
-`auto`; a path still selects any other bundle for tests).
+For TVF a bundle (e.g. `sdk/out/tvf-web-sdk-media-armhf`) goes into TVF's own package: its
+`./package.sh <bundle>` puts it into the directory `web` next to the program. For tests the start
+parameter `webBundle` selects any other bundle on the TV by its path.
 
 Test mode: `tvf-web --url U --png F [--proxy P] [--keys 403,13,mX:Y,cX:Y,wD:X:Y] [--user-script FILE] [--js EXPR]
 [--settle MS] [--timeout MS] [--bg RRGGBB]` writes the last frame to `F` and the most visible
