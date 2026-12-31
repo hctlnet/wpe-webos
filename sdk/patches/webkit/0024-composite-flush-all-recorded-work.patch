@@ -1,0 +1,23 @@
+Composite: execute everything that Skia has recorded for a frame
+
+ThreadedCompositor flushed only the surface of the frame. When nothing was drawn to that surface,
+Skia (GrDrawingManager::flush) returns without executing anything, although the layers may have drawn
+into intermediate surfaces. Every video frame punches its hole anew and so composites the page again:
+over a full-screen video of a media library this left thousands of recorded tasks behind each second,
+and the memory of the web process grew by 10 to 60 MB per second until the TV closed the app.
+
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+@@ -516,8 +516,10 @@
+     if (m_fpsCounter.drawsFPS)
+         drawFPSCounter(*canvas);
+ 
+-    if (auto* surface = canvas->getSurface())
+-        PlatformDisplay::sharedDisplay().skiaGrContext()->flushAndSubmit(surface, GrSyncCpu::kNo);
++    // Flush the whole context and not just this surface: Skia returns early when nothing was drawn to the
++    // surface itself, and the work recorded for intermediate surfaces would then pile up with every frame.
++    if (canvas->getSurface())
++        PlatformDisplay::sharedDisplay().skiaGrContext()->flushAndSubmit(GrSyncCpu::kNo);
+ 
+     if (hasRunningAnimations)
+         requestComposition(CompositionReason::Animation);
