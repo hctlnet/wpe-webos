@@ -204,6 +204,10 @@ copies with the same sonames, loaded first (`LD_LIBRARY_PATH`), so each library 
   `keypress` also for keys that produce no character (A.3.3). `tvf-web` sends every key as a real event.
 * `0023-no-fetched-media-in-the-disk-cache.patch` - media that a page loads with `fetch()` does not go to the
   disk cache, like media from `XMLHttpRequest` and media elements: a film would only wear out the flash.
+* `0024-composite-flush-all-recorded-work.patch` - a frame of the page executes everything that Skia has
+  recorded and not only the work for its own surface. Over a full-screen video that surface can stay
+  untouched while layers draw into intermediate surfaces; this work was never executed, piled up with
+  every frame of the video and filled the memory of the TV within a minute.
 
 The patches in `patches/deps/` belong to the libraries that `scripts/build-deps.sh` builds:
 
